@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SP9MLI APRS HF 300 Test</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#101820;color:#e8eef2}body{max-width:760px;margin:0 auto;padding:20px}
+h1{font-size:1.45rem}p,small{color:#b8c5ce}.card{background:#1b2933;border:1px solid #344653;border-radius:14px;padding:16px;margin:14px 0}
+label{display:block;font-size:.88rem;color:#c5d1d8;margin:10px 0 5px}input,textarea,button{font:inherit;border-radius:9px;padding:11px;border:1px solid #536775;background:#0f1a22;color:#f5f8fa;width:100%;box-sizing:border-box}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}button{background:#176b57;border:0;font-weight:650;margin-top:12px}button.secondary{background:#344653}button:disabled{opacity:.5}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0b141a;padding:12px;border-radius:9px}
+.status{padding:10px;border-radius:9px;background:#243843;color:#cde5ef}.warn{color:#ffd18b}
+</style></head>
+<body>
+<h1>SP9MLI-7 · APRS HF 300 baud</h1>
+<p>Browser-based AX.25 UI frame and AFSK audio test. Receive/decoder test only — no CAT or PTT control.</p>
+<div class="card">
+<div class="grid">
+<div><label>Source callsign</label><input id="src" value="SP9MLI-7"></div>
+<div><label>Destination</label><input id="dst" value="APEMLI"></div>
+<div><label>Path</label><input id="path" value="WIDE1-1"></div>
+<div><label>Interval (seconds)</label><input id="interval" type="number" value="60" min="10"></div>
+</div>
+<label>Comment</label><input id="comment" value="FX4CR + Android HF tracker test">
+<div class="grid">
+<div><label>Latitude (decimal)</label><input id="lat" value="54.000000" inputmode="decimal"></div>
+<div><label>Longitude (decimal)</label><input id="lon" value="18.500000" inputmode="decimal"></div>
+</div>
+<div class="grid">
+<button class="secondary" id="gps">Get phone GPS</button>
+<button class="secondary" id="build">Build frame</button>
+</div>
+<label>APRS packet (TNC2 display)</label><pre id="packet">SP9MLI-7&gt;APEMLI,WIDE1-1:!5400.00N/01830.00E[FX4CR + Android HF tracker test</pre>
+<div class="grid">
+<div><label>Audio sample rate</label><input value="48000 Hz" disabled></div>
+<div><label>AFSK</label><input value="300 baud · Mark 1600 / Space 1800 Hz" disabled></div>
+</div>
+<button id="play">Play AFSK packet</button>
+<button class="secondary" id="stop" disabled>Stop audio</button>
+<div class="status" id="status" role="status">Ready. Tap Get phone GPS, then Play AFSK packet.</div>
+<p class="warn">Start with low volume and keep the radio PTT disconnected. This page only plays audio; it does not key the transmitter.</p>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let ctx=null, source=null, autoTimer=null;
+function coord(v,lat){const a=Math.abs(v),deg=Math.floor(a),min=(a-deg)*60;return (lat?String(deg).padStart(2,'0'):String(deg).padStart(3,'0'))+min.toFixed(2).padStart(5,'0')+(v<0?(lat?'S':'W'):(lat?'N':'E'))}
+function addr(call,last){let m=call.trim().toUpperCase().match(/^([A-Z0-9]{1,6})(?:-(\\d{1,2}))?$/);if(!m)throw Error('Invalid AX.25 callsign: '+call);let s=m[1].padEnd(6,' '),ssid=Number(m[2]||0);if(ssid>15)throw Error('SSID must be 0..15');let a=[...s].map(c=>c.charCodeAt(0)<<1);a.push(0x60|(ssid<<1)|(last?1:0));return a}
+function crc(data){let f=0xffff;for(const b of data){f^=b;for(let i=0;i<8;i++)f=(f&1)?(f>>>1)^0x8408:f>>>1}f=(~f)&0xffff;return [f&255,(f>>>8)&255]}
+function makeFrame(){let src=$('src').value,dst=$('dst').value,path=$('path').value.trim(),lat=Number($('lat').value),lon=Number($('lon').value),comment=$('comment').value;
+if(!Number.isFinite(lat)||Math.abs(lat)>90||!Number.isFinite(lon)||Math.abs(lon)>180)throw Error('GPS coordinates out of range');
+let payload='!'+coord(lat,true)+'/['+coord(lon,false)+comment;
+let calls=[dst,src,...(path?path.split(',').map(x=>x.trim()):[])];if(calls.length>10)throw Error('Too many path addresses');
+let bytes=[];calls.forEach((c,i)=>bytes.push(...addr(c,i===calls.length-1)));
+bytes.push(0x03,0xf0,...new TextEncoder().encode(payload));bytes.push(...crc(bytes));
+let bits=[];for(const b of bytes)for(let i=0;i<8;i++)bits.push((b>>i)&1);
+let stuffed=[];let ones=0;for(const bit of bits){stuffed.push(bit);if(bit){ones++;if(ones===5){stuffed.push(0);ones=0}}else ones=0}
+const flags=[0,1,1,1,1,1,1,0];let all=[];for(let i=0;i<12;i++)all.push(...flags);all.push(...stuffed);for(let i=0;i<3;i++)all.push(...flags);
+$('packet').textContent=$('src').value+'>'+$('dst').value+($('path').value?','+$('path').value:'')+':'+payload;
+return all}
+function audio(bits){const sr=48000,baud=300,mark=1600,space=1800,sps=sr/baud;let total=Math.ceil(bits.length*sps),out=new Float32Array(total),phase=0,level=0.25,idx=0;
+for(let k=0;k<bits.length;k++){if(bits[k]===0)level=1-level;let freq=level?mark:space;let n=Math.round((k+1)*sps)-Math.round(k*sps);for(let j=0;j<n&&idx<total;j++,idx++){phase+=2*Math.PI*freq/sr;if(phase>2*Math.PI)phase-=2*Math.PI;let edge=Math.min(1,j/12,(n-1-j)/12);out[idx]=level*0+Math.sin(phase)*0.25*Math.max(0,edge)}}return out}
+function stop(){if(source){try{source.stop()}catch(e){}source.disconnect();source=null}$('stop').disabled=true;$('play').disabled=false}
+$('gps').onclick=()=>{if(!navigator.geolocation){$('status').textContent='Geolocation is unavailable in this browser.';return}$('status').textContent='Requesting GPS…';navigator.geolocation.getCurrentPosition(p=>{$('lat').value=p.coords.latitude.toFixed(6);$('lon').value=p.coords.longitude.toFixed(6);$('status').textContent='GPS acquired (±'+Math.round(p.coords.accuracy)+' m).';try{makeFrame()}catch(e){$('status').textContent=e.message}},e=>$('status').textContent='GPS error: '+e.message,{enableHighAccuracy:true,timeout:20000,maximumAge:5000})};
+$('build').onclick=()=>{try{makeFrame();$('status').textContent='AX.25 frame built.'}catch(e){$('status').textContent=e.message}};
+$('play').onclick=async()=>{try{stop();let bits=makeFrame();if(!ctx)ctx=new(window.AudioContext||window.webkitAudioContext)({sampleRate:48000});if(ctx.state==='suspended')await ctx.resume();let samples=audio(bits),buf=ctx.createBuffer(1,samples.length,ctx.sampleRate);buf.copyToChannel(samples,0);source=ctx.createBufferSource();source.buffer=buf;source.connect(ctx.destination);source.onended=()=>stop();source.start();$('play').disabled=true;$('stop').disabled=false;$('status').textContent='Playing one AFSK 300 packet. Check your decoder.'}catch(e){$('status').textContent='Audio/frame error: '+e.message}};
+$('stop').onclick=stop;
+</script></body></html>
