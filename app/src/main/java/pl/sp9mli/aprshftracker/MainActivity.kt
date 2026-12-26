@@ -168,10 +168,9 @@ class MainActivity : ComponentActivity() {
         if(rec==null) { status.text="Nie udało się utworzyć AudioRecord."; stopCapture(); return }
         try {
             recorder=rec
-            if(playback) updatePlaybackRoute()
             rec.startRecording()
             if(rec.recordingState!=AudioRecord.RECORDSTATE_RECORDING) error("AudioRecord nie rozpoczął nagrywania")
-            running=true; waterfall.sampleRate=rate
+            running=true; if(playback) updatePlaybackRoute(); waterfall.sampleRate=rate
             status.text="RECORDING • ${typeName(input)} • $rate Hz"
             worker=Thread { captureLoop() }.apply { name="FX4CR-Audio"; start() }
         } catch(e:Exception) { status.text="Błąd startu: ${e.message}"; stopCapture() }
