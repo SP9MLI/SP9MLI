@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
     private var rate = 48000
     private var maxHz = 4000
     private var playback = false
+    private var playbackGain = 20
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
 
@@ -62,6 +63,11 @@ class MainActivity : ComponentActivity() {
         outputSpinner = Spinner(this); root.addView(outputSpinner)
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
         button("ZAPISZ USTAWIENIA") { saveSettings(); Toast.makeText(this, "Ustawienia zapisane", Toast.LENGTH_SHORT).show() }
+        root.addView(label("WZMOCNIENIE ODSŁUCHU", 14f))
+        val gainLabel = label("Wzmocnienie: ${prefs.getInt("gain", 20)}×", 13f)
+        root.addView(gainLabel)
+        val gainBar = SeekBar(this).apply { max=40; progress=prefs.getInt("gain",20).coerceIn(1,40)-1; setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener { override fun onProgressChanged(seekBar:SeekBar?, progress:Int, fromUser:Boolean) { playbackGain=progress+1; gainLabel.text="Wzmocnienie: ${playbackGain}×" }; override fun onStartTrackingTouch(seekBar:SeekBar?) {}; override fun onStopTrackingTouch(seekBar:SeekBar?) {} }) }
+        root.addView(gainBar)
         monitor = CheckBox(this).apply {
             text = "Odsłuchuj przechwycone audio"
             isChecked = prefs.getBoolean("playback", false)
@@ -125,14 +131,14 @@ class MainActivity : ComponentActivity() {
             status.text="Wykryto ${inputs.size} wejść i ${outputs.size} wyjść audio."
         }
     }
-    private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", monitor.isChecked).apply() }
+    private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", monitor.isChecked).putInt("gain", playbackGain).apply() }
     private fun updatePlaybackRoute() {
         if (!running) return
         if (!playback) { try { player?.pause(); player?.flush(); player?.release() } catch (_:Exception) {}; player=null; return }
         if (player==null) {
             try {
                 val min=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
-                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> it.setPreferredDevice(d) }; it.setVolume(1.0f); it.play() }
+                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> val ok=it.setPreferredDevice(d); runOnUiThread { status.text="Odsłuch: ${typeName(d)} • routing=${if(ok) "OK" else "odrzucony"}" } }; it.setVolume(1.0f); it.play() }
             } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
         }
     }
@@ -185,7 +191,7 @@ class MainActivity : ComponentActivity() {
                 val rms=sqrt(sum/n).toInt(); val db=if(rms==0)-120.0 else 20*log10(rms/32768.0)
                 val copy=chunk.copyOf(n)
                 waterfall.addSamples(copy,n)
-                if(playback) try{player?.write(chunk,0,n,AudioTrack.WRITE_BLOCKING)}catch(_:Exception){}
+                if(playback) try { val amplified=ShortArray(n); for(i in 0 until n) amplified[i]=(chunk[i].toInt()*playbackGain).coerceIn(Short.MIN_VALUE.toInt(),Short.MAX_VALUE.toInt()).toShort(); val written=player?.write(amplified,0,n,AudioTrack.WRITE_BLOCKING) ?: -1; if(written<0) runOnUiThread { status.text="Błąd AudioTrack.write(): $written" } } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
                 runOnUiThread { levels.text="Próbki: $total  RMS: $rms  PEAK: $peak  ${"%.1f".format(java.util.Locale.US,db)} dBFS" }
             } else if(n<0) runOnUiThread{status.text="Błąd AudioRecord.read(): $n"}
         }
