@@ -3,480 +3,237 @@ package pl.sp9mli.aprshftracker
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
 import android.media.*
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
-import android.view.Gravity
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import kotlin.math.*
 
 class MainActivity : ComponentActivity() {
-    private lateinit var locationManager: LocationManager
     private lateinit var audioManager: AudioManager
-    private lateinit var status: TextView
-    private lateinit var coordinates: TextView
-    private lateinit var details: TextView
-    private lateinit var framePreview: TextView
-    private lateinit var sourceField: EditText
-    private lateinit var destinationField: EditText
-    private lateinit var pathField: EditText
-    private lateinit var symbolField: EditText
-    private lateinit var commentField: EditText
     private lateinit var inputSpinner: Spinner
     private lateinit var outputSpinner: Spinner
-    private lateinit var audioStatus: TextView
-    private lateinit var levelText: TextView
+    private lateinit var status: TextView
+    private lateinit var levels: TextView
     private lateinit var waterfall: WaterfallView
-    private lateinit var monitorCheck: CheckBox
-    private var started = false
-    private var latestLocation: Location? = null
+    private lateinit var rangeField: EditText
+    private lateinit var monitor: CheckBox
     private var inputs: List<AudioDeviceInfo> = emptyList()
     private var outputs: List<AudioDeviceInfo> = emptyList()
     private var recorder: AudioRecord? = null
     private var player: AudioTrack? = null
-    private var audioThread: Thread? = null
-    private var audioRunning = false
-    private var scoRequested = false
+    private var running = false
+    private var worker: Thread? = null
+    private var sco = false
+    private var oldMode = AudioManager.MODE_NORMAL
+    private var rate = 48000
+    private var maxHz = 4000
+    private var playback = false
     private val handler = Handler(Looper.getMainLooper())
-    private var selectedRate = 48000
-    private var selectedInput: AudioDeviceInfo? = null
-    private var selectedOutput: AudioDeviceInfo? = null
-    private var playbackEnabled = false
-    private var audioSessionMode = AudioManager.MODE_NORMAL
-    private val prefs by lazy { getSharedPreferences("aprs_settings", Context.MODE_PRIVATE) }
 
-    private val permissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        val ok = grants[Manifest.permission.RECORD_AUDIO] == true ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (ok) startAudioCapture() else audioStatus.text = "Brak zgody na mikrofon/audio."
-    }
-
-    private val listener = object : LocationListener {
-        override fun onLocationChanged(location: Location) {
-            latestLocation = location
-            coordinates.text = String.format(Locale.US, "%.6f, %.6f", location.latitude, location.longitude)
-            val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(location.time))
-            details.text = "Dokładność: ±${location.accuracy.toInt()} m\nŹródło: ${location.provider ?: "nieznane"}\nAktualizacja: $time"
-            status.text = "GPS działa — pozycja aktualna."
-            refreshFrame()
-        }
-        override fun onProviderEnabled(provider: String) { status.text = "Włączono: $provider" }
-        override fun onProviderDisabled(provider: String) { status.text = "Wyłączono: $provider" }
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startCapture()
+        else status.text = "Brak zgody na dostęp do audio."
     }
 
     private val deviceCallback = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { refreshAudioDevices() }
-        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { refreshAudioDevices() }
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = refreshDevices()
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = refreshDevices()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(22, 20, 22, 28)
-        }
-        fun text(value: String, size: Float = 16f) = TextView(this).apply {
-            this.text = value
-            textSize = size
-            setPadding(0, 9, 0, 7)
-        }
-        fun field(label: String, key: String, default: String): EditText {
-            root.addView(text(label, 14f))
-            return EditText(this).apply {
-                setSingleLine(true)
-                setText(prefs.getString(key, default))
-                textSize = 16f
-                root.addView(this)
-            }
-        }
-        fun heading(value: String) { root.addView(text(value, 20f)) }
-        fun button(value: String, action: () -> Unit) {
-            root.addView(Button(this).apply { text = value; setOnClickListener { action() } })
-        }
-
-        root.addView(text("SP9MLI · FX-4CR Bluetooth Audio Lab", 22f))
-        root.addView(text("Diagnostyka tras audio Androida • wersja testowa"))
-        status = text("GPS nieuruchomiony.")
-        coordinates = text("Brak współrzędnych GPS", 21f)
-        details = text("Uruchom GPS, aby pobrać pozycję.", 13f)
-        root.addView(status); root.addView(coordinates); root.addView(details)
-        button("URUCHOM / ODŚWIEŻ GPS") { requestGpsPermissionOrStart() }
-        button("ZATRZYMAJ GPS") { stopGps(); status.text = "GPS zatrzymany." }
-
-        heading("APRS — PODGLĄD")
-        sourceField = field("Znak wywoławczy / SSID", "source", "SP9MLI-7")
-        destinationField = field("Destination / TOCALL", "destination", "APEMLI")
-        pathField = field("Ścieżka (testowa)", "path", "WIDE1-1")
-        symbolField = field("Symbol APRS (tabela + kod)", "symbol", "/[")
-        commentField = field("Komentarz", "comment", "FX4CR + Android HF tracker test")
-        button("ZAPISZ USTAWIENIA APRS") {
-            prefs.edit().putString("source", sourceField.text.toString().trim())
-                .putString("destination", destinationField.text.toString().trim())
-                .putString("path", pathField.text.toString().trim())
-                .putString("symbol", symbolField.text.toString().trim())
-                .putString("comment", commentField.text.toString().trim()).apply()
-            status.text = "Ustawienia APRS zapisane."
-            refreshFrame()
-        }
-        framePreview = text("Brak pozycji GPS.", 14f).also { it.setTextIsSelectable(true) }
-        root.addView(framePreview)
-
-        heading("BLUETOOTH / AUDIO — URZĄDZENIA WYKRYTE PRZEZ ANDROIDA")
-        root.addView(text("Lista obejmuje wszystkie systemowe wejścia i wyjścia audio, nie tylko FX-4CR. Typ i ID pomagają rozpoznać profil.", 13f))
-        root.addView(text("WEJŚCIE AUDIO (źródło dźwięku)", 15f))
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(22, 18, 22, 24) }
+        fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setPadding(0,8,0,6) }
+        fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text=s; setOnClickListener { action() } }) }
+        root.addView(label("SP9MLI  •  FX-4CR AUDIO LAB", 23f))
+        root.addView(label("Audio capture  |  FFT waterfall  |  CAT: w przygotowaniu", 13f))
+        root.addView(label("WEJŚCIE AUDIO", 14f))
         inputSpinner = Spinner(this); root.addView(inputSpinner)
-        root.addView(text("WYJŚCIE AUDIO (odsłuch)", 15f))
+        root.addView(label("WYJŚCIE AUDIO — ODSŁUCH", 14f))
         outputSpinner = Spinner(this); root.addView(outputSpinner)
-        button("ODŚWIEŻ LISTĘ URZĄDZEŃ") { refreshAudioDevices() }
-        monitorCheck = CheckBox(this).apply {
-            text = "Odsłuchuj przechwycone audio na wybranym wyjściu"
+        button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
+        monitor = CheckBox(this).apply {
+            text = "Odsłuchuj przechwycone audio"
             isChecked = false
-            setOnCheckedChangeListener { _, checked -> playbackEnabled = checked }
+            setOnCheckedChangeListener { _, checked -> playback = checked }
         }
-        root.addView(monitorCheck)
-        audioStatus = text("Audio zatrzymane.")
-        levelText = text("Poziom: —", 15f)
-        root.addView(audioStatus); root.addView(levelText)
-        button("START — TESTUJ WYBRANE WEJŚCIE") { requestAudioPermissionOrStart() }
-        button("STOP AUDIO / ZWOLNIJ BLUETOOTH") { stopAudioCapture() }
-        heading("WODOSPAD AUDIO — FFT")
-        root.addView(text("Wodospad pokazuje widmo próbek audio odebranych przez Androida. Jeśli nie ma próbek, pozostanie pusty.", 13f))
+        root.addView(monitor)
+        status = label("Audio zatrzymane.")
+        levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
+        root.addView(status); root.addView(levels)
+        button("START AUDIO") { requestPermission() }
+        button("STOP AUDIO") { stopCapture() }
+        root.addView(label("ZAKRES WODOSPADU (Hz)", 14f))
+        val rangeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+        rangeField = EditText(this).apply { setText("4000"); inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true) }
+        rangeRow.addView(rangeField, LinearLayout.LayoutParams(0, dp(52), 1f))
+        rangeRow.addView(Button(this).apply { text="USTAW"; setOnClickListener {
+            val value = rangeField.text.toString().toIntOrNull()
+            if (value == null || value !in 500..(rate/2)) Toast.makeText(this@MainActivity, "Zakres musi być 500–${rate/2} Hz", Toast.LENGTH_SHORT).show()
+            else { maxHz=value; waterfall.maxHz=value; waterfall.invalidate() }
+        } })
+        root.addView(rangeRow)
+        root.addView(label("Widmo audio w Hz. Domyślnie 0–4000 Hz; zakres zmienia tylko prezentację, nie próbki wejściowe.", 12f))
         waterfall = WaterfallView(this)
-        root.addView(waterfall, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(210)))
-        button("WYCZYŚĆ WODOSPAD") { waterfall.clear() }
-        heading("DIAGNOSTYKA")
-        root.addView(text("Po START sprawdź: wybrane wejście, format próbkowania, stan AudioRecord, poziom RMS i wodospad. Zero próbek lub stały poziom bliski zeru oznacza, że Android nie dostarcza użytecznego sygnału.", 13f))
-
+        waterfall.maxHz = maxHz
+        root.addView(waterfall, LinearLayout.LayoutParams(-1, dp(300)))
+        button("WYCZYŚĆ WODOSKAD") { waterfall.clear() }
         setContentView(ScrollView(this).apply { addView(root) })
-        latestLocation = savedInstanceState?.let {
-            val lat = it.getDouble("lat", Double.NaN); val lon = it.getDouble("lon", Double.NaN)
-            if (lat.isNaN() || lon.isNaN()) null else Location("saved").apply { latitude = lat; longitude = lon }
-        }
-        latestLocation?.let { updateLocationDisplay(it) }
-        refreshFrame()
-        refreshAudioDevices()
         audioManager.registerAudioDeviceCallback(deviceCallback, handler)
+        refreshDevices()
     }
 
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
-    private fun deviceLabel(device: AudioDeviceInfo): String {
-        val direction = if (device.isSource) "IN" else "OUT"
-        return "$direction  ID ${device.id}  •  ${device.productName}  •  ${typeName(device.type)}"
+    private fun dp(v:Int) = (v * resources.displayMetrics.density).toInt()
+    private fun requestPermission() {
+        val p = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 31) p.add(Manifest.permission.BLUETOOTH_CONNECT)
+        val missing = p.filter { ContextCompat.checkSelfPermission(this,it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) startCapture() else permission.launch(missing.toTypedArray())
     }
-
-    private fun typeName(type: Int): String = when (type) {
-        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "wbudowana słuchawka"
-        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "głośnik telefonu"
-        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "mikrofon telefonu"
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth SCO / HFP"
-        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
-        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "zestaw przewodowy"
-        AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "słuchawki przewodowe"
-        AudioDeviceInfo.TYPE_USB_DEVICE -> "USB audio"
-        AudioDeviceInfo.TYPE_USB_HEADSET -> "USB headset"
-        AudioDeviceInfo.TYPE_LINE_ANALOG -> "wejście/wyjście analogowe"
-        AudioDeviceInfo.TYPE_LINE_DIGITAL -> "wejście/wyjście cyfrowe"
-        AudioDeviceInfo.TYPE_TELEPHONY -> "telefonia"
-        else -> "typ=$type"
+    private fun typeName(d:AudioDeviceInfo):String {
+        val t = when(d.type) {
+            AudioDeviceInfo.TYPE_BUILTIN_MIC -> "mikrofon telefonu"
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "głośnik telefonu"
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth SCO/HFP"
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
+            AudioDeviceInfo.TYPE_WIRED_HEADSET -> "zestaw przewodowy"
+            AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB audio"
+            else -> "typ ${d.type}"
+        }
+        return "ID ${d.id} • ${d.productName} • $t"
     }
-
-    private fun refreshAudioDevices() {
-        val all = audioManager.getDevices(AudioManager.GET_DEVICES_ALL).toList()
-        inputs = all.filter { it.isSource }
-        outputs = all.filter { it.isSink }
+    private fun refreshDevices() {
+        val all=audioManager.getDevices(AudioManager.GET_DEVICES_ALL).toList()
+        inputs=all.filter{it.isSource}; outputs=all.filter{it.isSink}
         runOnUiThread {
-            inputSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
-                inputs.map { deviceLabel(it) }.ifEmpty { listOf("Brak wejść audio") })
-            outputSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
-                outputs.map { deviceLabel(it) }.ifEmpty { listOf("Brak wyjść audio") })
-            audioStatus.text = "Wykryto: ${inputs.size} wejść audio, ${outputs.size} wyjść audio. Bluetooth SCO/A2DP są osobnymi trasami."
+            inputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, inputs.map{typeName(it)}.ifEmpty{listOf("Brak wejść audio")})
+            outputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, outputs.map{typeName(it)}.ifEmpty{listOf("Brak wyjść audio")})
+            status.text="Wykryto ${inputs.size} wejść i ${outputs.size} wyjść audio."
         }
     }
-
-    private fun requestAudioPermissionOrStart() {
-        val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 31) permissions.add(Manifest.permission.BLUETOOTH_CONNECT)
-        val missing = permissions.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) startAudioCapture() else permissionLauncher.launch(missing.toTypedArray())
-    }
-
-    private fun startAudioCapture() {
-        if (audioRunning) stopAudioCapture()
-        if (inputs.isEmpty()) { audioStatus.text = "Android nie zgłasza żadnego wejścia audio."; return }
-        selectedInput = inputs.getOrNull(inputSpinner.selectedItemPosition)
-        selectedOutput = outputs.getOrNull(outputSpinner.selectedItemPosition)
-        if (selectedInput == null) { audioStatus.text = "Nie wybrano wejścia."; return }
-        val wantsSco = selectedInput?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+    private fun startCapture() {
+        stopCapture()
+        val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run { status.text="Nie znaleziono wejścia audio."; return }
+        val output=outputs.getOrNull(outputSpinner.selectedItemPosition)
         try {
-            if (wantsSco) {
-                audioSessionMode = audioManager.mode
-                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                @Suppress("DEPRECATION")
-                audioManager.startBluetoothSco()
-                @Suppress("DEPRECATION")
-                audioManager.isBluetoothScoOn = true
-                scoRequested = true
-                audioStatus.text = "Żądanie uruchomienia Bluetooth SCO/HFP…"
-                handler.postDelayed({ createRecorder() }, 1200)
-            } else {
-                createRecorder()
-            }
-        } catch (e: Exception) {
-            audioStatus.text = "Błąd uruchamiania audio: ${e.javaClass.simpleName}: ${e.message}"
-            stopAudioCapture()
-        }
+            if(input.type==AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                oldMode=audioManager.mode; audioManager.mode=AudioManager.MODE_IN_COMMUNICATION
+                @Suppress("DEPRECATION") audioManager.startBluetoothSco()
+                @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=true
+                sco=true
+                status.text="Uruchamianie Bluetooth SCO/HFP…"
+                handler.postDelayed({ createRecorder(input,output) },1200)
+            } else createRecorder(input,output)
+        } catch(e:Exception) { status.text="Błąd audio: ${e.message}"; stopCapture() }
     }
-
-    private fun createRecorder() {
-        if (isFinishing || selectedInput == null) return
-        val rates = intArrayOf(48000, 44100, 16000, 8000)
-        var created: AudioRecord? = null
-        var chosenRate = 0
-        for (rate in rates) {
+    private fun createRecorder(input:AudioDeviceInfo, output:AudioDeviceInfo?) {
+        if(isFinishing) return
+        var rec:AudioRecord?=null
+        for(r in intArrayOf(48000,44100,16000,8000)) {
             try {
-                val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                if (min <= 0) continue
-                val candidate = AudioRecord.Builder()
-                    .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
-                    .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                    .setBufferSizeInBytes(max(min * 2, rate / 2))
-                    .build()
-                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
-                    candidate.setPreferredDevice(selectedInput)
-                    created = candidate; chosenRate = rate; break
-                } else candidate.release()
-            } catch (_: Exception) { }
+                val min=AudioRecord.getMinBufferSize(r,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
+                if(min<=0) continue
+                val candidate=AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                    .setAudioFormat(AudioFormat.Builder().setSampleRate(r).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                    .setBufferSizeInBytes(max(min*2,r/2)).build()
+                if(candidate.state==AudioRecord.STATE_INITIALIZED) { candidate.setPreferredDevice(input); rec=candidate; rate=r; break } else candidate.release()
+            } catch(_:Exception) {}
         }
-        if (created == null) {
-            audioStatus.text = "Nie udało się utworzyć AudioRecord. Sprawdź uprawnienie i wybrane wejście."
-            stopAudioCapture(); return
-        }
+        if(rec==null) { status.text="Nie udało się utworzyć AudioRecord."; stopCapture(); return }
         try {
-            recorder = created
-            selectedRate = chosenRate
-            if (playbackEnabled) createPlayer()
-            created.startRecording()
-            if (created.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                audioStatus.text = "AudioRecord nie wszedł w stan RECORDING."
-                stopAudioCapture(); return
+            recorder=rec
+            if(playback) {
+                val min=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
+                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                    .setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { if(output!=null) it.setPreferredDevice(output); it.play() }
             }
-            audioRunning = true
-            audioStatus.text = "RECORDING • ${deviceLabel(selectedInput!!)} • ${selectedRate} Hz • preferredDevice=${created.routedDevice?.id ?: "brak"}"
-            audioThread = Thread({ captureLoop() }, "FX4CR-AudioCapture").apply { start() }
-        } catch (e: Exception) {
-            audioStatus.text = "Błąd startu AudioRecord: ${e.javaClass.simpleName}: ${e.message}"
-            stopAudioCapture()
-        }
+            rec.startRecording()
+            if(rec.recordingState!=AudioRecord.RECORDSTATE_RECORDING) error("AudioRecord nie rozpoczął nagrywania")
+            running=true; waterfall.sampleRate=rate
+            status.text="RECORDING • ${typeName(input)} • $rate Hz"
+            worker=Thread { captureLoop() }.apply { name="FX4CR-Audio"; start() }
+        } catch(e:Exception) { status.text="Błąd startu: ${e.message}"; stopCapture() }
     }
-
-    private fun createPlayer() {
-        val rate = selectedRate
-        val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        if (min <= 0) return
-        val track = AudioTrack.Builder()
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-            .setBufferSizeInBytes(max(min * 2, rate / 4))
-            .setTransferMode(AudioTrack.MODE_STREAM).build()
-        if (selectedOutput != null) track.setPreferredDevice(selectedOutput)
-        track.setVolume(0.65f)
-        track.play()
-        player = track
-    }
-
     private fun captureLoop() {
-        val buffer = ShortArray(1024)
-        var samples = 0L
-        while (audioRunning) {
-            val count = try { recorder?.read(buffer, 0, buffer.size) ?: -1 } catch (_: Exception) { -1 }
-            if (count > 0) {
-                samples += count
-                var sum = 0.0
-                var peak = 0
-                for (i in 0 until count) {
-                    val v = buffer[i].toInt()
-                    sum += v.toDouble() * v
-                    peak = max(peak, abs(v))
-                }
-                val rms = sqrt(sum / count).toInt()
-                val db = if (rms <= 0) -120.0 else 20.0 * log10(rms / 32768.0)
-                val rmsNow = rms
-                val peakNow = peak
-                val total = samples
-                val snapshot = buffer.copyOf(count)
-                runOnUiThread {
-                    levelText.text = "Próbki: $total • RMS: $rmsNow • PEAK: $peakNow • poziom: ${"%.1f".format(Locale.US, db)} dBFS"
-                    if (audioRunning) audioStatus.text = "Odbiór próbek działa • ${selectedRate} Hz • wejście ID ${selectedInput?.id}"
-                }
-                waterfall.addSamples(snapshot, count)
-                if (playbackEnabled) {
-                    try { player?.write(buffer, 0, count, AudioTrack.WRITE_BLOCKING) } catch (_: Exception) { }
-                }
-            } else {
-                runOnUiThread { audioStatus.text = "AudioRecord.read() zwrócił: $count (błąd/brak danych)" }
-                try { Thread.sleep(100) } catch (_: InterruptedException) { }
-            }
+        val chunk=ShortArray(1024); var total=0L
+        while(running) {
+            val n=try{recorder?.read(chunk,0,chunk.size)?:-1}catch(_:Exception){-1}
+            if(n>0) {
+                total+=n; var sum=0.0; var peak=0
+                for(i in 0 until n){val v=chunk[i].toInt();sum+=v.toDouble()*v;peak=max(peak,abs(v))}
+                val rms=sqrt(sum/n).toInt(); val db=if(rms==0)-120.0 else 20*log10(rms/32768.0)
+                val copy=chunk.copyOf(n)
+                waterfall.addSamples(copy,n)
+                if(playback) try{player?.write(chunk,0,n,AudioTrack.WRITE_BLOCKING)}catch(_:Exception){}
+                runOnUiThread { levels.text="Próbki: $total  RMS: $rms  PEAK: $peak  ${"%.1f".format(java.util.Locale.US,db)} dBFS" }
+            } else if(n<0) runOnUiThread{status.text="Błąd AudioRecord.read(): $n"}
         }
     }
-
-    private fun stopAudioCapture() {
-        audioRunning = false
-        try { recorder?.stop() } catch (_: Exception) { }
-        try { recorder?.release() } catch (_: Exception) { }
-        recorder = null
-        try { player?.pause(); player?.flush(); player?.stop(); player?.release() } catch (_: Exception) { }
-        player = null
-        audioThread?.interrupt()
-        audioThread = null
-        if (scoRequested) {
-            try {
-                @Suppress("DEPRECATION")
-                audioManager.isBluetoothScoOn = false
-                @Suppress("DEPRECATION")
-                audioManager.stopBluetoothSco()
-                audioManager.mode = audioSessionMode
-            } catch (_: Exception) { }
-            scoRequested = false
+    private fun stopCapture() {
+        running=false
+        try{recorder?.stop()}catch(_:Exception){}
+        try{recorder?.release()}catch(_:Exception){}
+        recorder=null
+        try{player?.pause();player?.flush();player?.stop();player?.release()}catch(_:Exception){}
+        player=null; worker?.interrupt(); worker=null
+        if(sco) {
+            try{@Suppress("DEPRECATION") audioManager.isBluetoothScoOn=false; @Suppress("DEPRECATION") audioManager.stopBluetoothSco(); audioManager.mode=oldMode}catch(_:Exception){}
+            sco=false
         }
-        audioStatus.text = "Audio zatrzymane. Bluetooth zwolniony."
+        if(::status.isInitialized) status.text="Audio zatrzymane."
     }
+    override fun onPause(){super.onPause();stopCapture()}
+    override fun onDestroy(){stopCapture();try{audioManager.unregisterAudioDeviceCallback(deviceCallback)}catch(_:Exception){};super.onDestroy()}
 
-    private fun updateLocationDisplay(location: Location) {
-        coordinates.text = String.format(Locale.US, "%.6f, %.6f", location.latitude, location.longitude)
-    }
-    private fun hasLocationPermission(): Boolean {
-        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        return fine || coarse
-    }
-    private fun requestGpsPermissionOrStart() {
-        if (hasLocationPermission()) startGps()
-        else gpsPermissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-    }
-    private val gpsPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-        if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true || grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true) startGps()
-        else status.text = "Brak zgody na lokalizację."
-    }
-    @Suppress("MissingPermission")
-    private fun startGps() {
-        if (!hasLocationPermission()) return
-        try {
-            val providers = locationManager.getProviders(true)
-            if (providers.isEmpty()) { status.text = "Brak włączonego dostawcy lokalizacji."; return }
-            val provider = if (providers.contains(LocationManager.GPS_PROVIDER)) LocationManager.GPS_PROVIDER
-                else if (providers.contains(LocationManager.NETWORK_PROVIDER)) LocationManager.NETWORK_PROVIDER else providers.first()
-            locationManager.getLastKnownLocation(provider)?.let { listener.onLocationChanged(it) }
-            locationManager.requestLocationUpdates(provider, 1000L, 0f, listener, Looper.getMainLooper())
-            started = true; status.text = "Oczekiwanie na pozycję z $provider…"
-        } catch (e: Exception) { status.text = "Błąd GPS: ${e.javaClass.simpleName}: ${e.message}" }
-    }
-    private fun stopGps() { if (started) locationManager.removeUpdates(listener); started = false }
-
-    private fun refreshFrame() {
-        val loc = latestLocation
-        if (loc == null) { framePreview.text = "Brak pozycji GPS — uruchom GPS, aby zbudować ramkę."; return }
-        val source = sourceField.text.toString().trim().ifBlank { "SP9MLI-7" }
-        val destination = destinationField.text.toString().trim().ifBlank { "APEMLI" }
-        val path = pathField.text.toString().trim()
-        val symbol = symbolField.text.toString().trim().ifBlank { "/[" }
-        val comment = commentField.text.toString().trim()
-        if (symbol.length != 2) { framePreview.text = "Symbol musi mieć dokładnie 2 znaki, np. /["; return }
-        val route = if (path.isBlank()) "" else ",$path"
-        framePreview.text = "$source>$destination$route:!${formatCoordinate(loc.latitude, true)}$symbol${formatCoordinate(loc.longitude, false)}$comment"
-    }
-    private fun formatCoordinate(value: Double, latitude: Boolean): String {
-        val absolute = abs(value); var degrees = absolute.toInt()
-        var minutes = round((absolute - degrees) * 6000.0) / 100.0
-        if (minutes >= 60.0) { degrees++; minutes = 0.0 }
-        val hemisphere = if (latitude) { if (value >= 0) "N" else "S" } else { if (value >= 0) "E" else "W" }
-        return if (latitude) String.format(Locale.US, "%02d%05.2f%s", degrees, minutes, hemisphere)
-            else String.format(Locale.US, "%03d%05.2f%s", degrees, minutes, hemisphere)
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        latestLocation?.let { outState.putDouble("lat", it.latitude); outState.putDouble("lon", it.longitude) }
-        super.onSaveInstanceState(outState)
-    }
-    override fun onPause() { super.onPause(); stopGps(); stopAudioCapture() }
-    override fun onDestroy() {
-        stopAudioCapture()
-        try { audioManager.unregisterAudioDeviceCallback(deviceCallback) } catch (_: Exception) { }
-        super.onDestroy()
-    }
-
-    private class WaterfallView(context: Context) : View(context) {
-        private val history = Array(110) { FloatArray(96) }
-        private var rows = 0
-        private val paint = android.graphics.Paint().apply { isAntiAlias = false }
-        private val bg = android.graphics.Paint().apply { color = android.graphics.Color.BLACK }
-        private val lock = Any()
-        fun clear() { synchronized(lock) { rows = 0; history.forEach { it.fill(0f) } }; postInvalidate() }
-        fun addSamples(samples: ShortArray, count: Int) {
-            val n = 96
-            val bins = FloatArray(n)
-            val usable = min(count, 256)
-            if (usable < 64) return
-            for (k in 0 until n) {
-                var re = 0.0; var im = 0.0
-                for (i in 0 until usable) {
-                    val window = 0.5 - 0.5 * cos(2.0 * Math.PI * i / (usable - 1))
-                    val v = samples[i] / 32768.0 * window
-                    val angle = 2.0 * Math.PI * k * i / usable
-                    re += v * cos(angle); im -= v * sin(angle)
-                }
-                val mag = sqrt(re * re + im * im) / usable
-                bins[k] = (20.0 * log10(max(mag, 0.000001)) + 90.0).toFloat().coerceIn(0f, 60f) / 60f
+    private class WaterfallView(c:Context):View(c) {
+        private val size=4096
+        private val samples=ShortArray(size)
+        private var filled=0
+        private val rows=Array(180){FloatArray(512)}
+        private var rowCount=0
+        private val lock=Any()
+        private val paint=android.graphics.Paint().apply{isAntiAlias=false}
+        private val bg=android.graphics.Paint().apply{color=android.graphics.Color.BLACK}
+        var sampleRate=48000
+        var maxHz=4000
+        fun clear(){synchronized(lock){rowCount=0;filled=0;rows.forEach{it.fill(0f)}};postInvalidate()}
+        fun addSamples(data:ShortArray,n:Int) {
+            var offset=0
+            while(offset<n) {
+                val take=min(size-filled,n-offset)
+                data.copyInto(samples,filled,offset,offset+take);filled+=take;offset+=take
+                if(filled==size){calculateRow();filled=0}
             }
-            synchronized(lock) {
-                for (r in history.size - 1 downTo 1) history[r] = history[r - 1].copyOf()
-                history[0] = bins
-                rows = min(rows + 1, history.size)
+        }
+        private fun calculateRow() {
+            val re=DoubleArray(size);val im=DoubleArray(size)
+            for(i in 0 until size){val w=0.5-0.5*cos(2*PI*i/(size-1));re[i]=samples[i]/32768.0*w}
+            var j=0
+            for(i in 1 until size){var bit=size shr 1;while(j and bit!=0){j=j xor bit;bit=bit shr 1};j=j xor bit;if(i<j){val t=re[i];re[i]=re[j];re[j]=t}}
+            var len=2
+            while(len<=size){val angle=-2*PI/len;val wr0=cos(angle);val wi0=sin(angle);var base=0
+                while(base<size){var wr=1.0;var wi=0.0;for(k in 0 until len/2){val u=base+k;val v=u+len/2;val tr=wr*re[v]-wi*im[v];val ti=wr*im[v]+wi*re[v];re[v]=re[u]-tr;im[v]=im[u]-ti;re[u]+=tr;im[u]+=ti;val nw=wr*wr0-wi*wi0;wi=wr*wi0+wi*wr0;wr=nw};base+=len}
+                len=len shl 1
             }
+            val bins=FloatArray(512);val maxBin=(maxHz.toDouble()*size/sampleRate).toInt().coerceIn(1,size/2)
+            for(x in bins.indices){val bin=(x.toDouble()/(bins.size-1)*maxBin).toInt().coerceIn(1,size/2-1);val mag=hypot(re[bin],im[bin])*2/size;bins[x]=((20*log10(max(mag,1e-7))+100)/80).toFloat().coerceIn(0f,1f)}
+            synchronized(lock){for(r in rows.size-1 downTo 1)rows[r]=rows[r-1].copyOf();rows[0]=bins;rowCount=min(rowCount+1,rows.size)}
             postInvalidate()
         }
-        override fun onDraw(canvas: android.graphics.Canvas) {
-            super.onDraw(canvas)
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bg)
-            val rowH = height.toFloat() / history.size
-            val colW = width.toFloat() / 96f
-            synchronized(lock) {
-                for (r in 0 until rows) for (c in 0 until 96) {
-                    val v = history[r][c]
-                    val color = heatColor(v)
-                    paint.color = color
-                    canvas.drawRect(c * colW, r * rowH, (c + 1) * colW + 1, (r + 1) * rowH + 1, paint)
-                }
-            }
-            paint.color = android.graphics.Color.WHITE
-            paint.textSize = 11f * resources.displayMetrics.scaledDensity
-            canvas.drawText("FFT • audio baseband • czas ↓", 8f, height - 8f, paint)
+        override fun onDraw(canvas:android.graphics.Canvas){super.onDraw(canvas);canvas.drawRect(0f,0f,width.toFloat(),height.toFloat(),bg);val cw=width.toFloat()/512;val rh=height.toFloat()/rows.size
+            synchronized(lock){for(r in 0 until rowCount)for(x in 0 until 512){paint.color=heat(rows[r][x]);canvas.drawRect(x*cw,r*rh,(x+1)*cw+1,(r+1)*rh+1,paint)}}
+            paint.color=android.graphics.Color.WHITE;paint.textSize=12*resources.displayMetrics.scaledDensity
+            canvas.drawText("0 Hz",8f,height-8f,paint);canvas.drawText("${maxHz/2} Hz",width/2f-25,height-8f,paint);canvas.drawText("$maxHz Hz",width-65f,height-8f,paint)
         }
-        private fun heatColor(v: Float): Int {
-            val x = (v * 255).toInt().coerceIn(0, 255)
-            val red = (x * 1.0).toInt().coerceIn(0,255)
-            val green = ((x - 70).coerceAtLeast(0) * 1.25).toInt().coerceIn(0,255)
-            val blue = ((150 - x).coerceAtLeast(0) * 1.4).toInt().coerceIn(0,255)
-            return android.graphics.Color.rgb(red, green, blue)
-        }
+        private fun heat(v:Float):Int{val x=(v*255).toInt();return android.graphics.Color.rgb(x.coerceIn(0,255),((x-70).coerceAtLeast(0)*1.25).toInt().coerceIn(0,255),((150-x).coerceAtLeast(0)*1.4).toInt().coerceIn(0,255))}
     }
 }
