@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private var maxHz = 4000
     private var playback = false
     private var playbackGain = 20
+    private var selectedOutputId: Int = -1
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
 
@@ -139,7 +140,7 @@ class MainActivity : ComponentActivity() {
         if (player==null) {
             try {
                 val min=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
-                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> val ok=it.setPreferredDevice(d); runOnUiThread { status.text="Odsłuch: ${typeName(d)} • routing=${if(ok) "OK" else "odrzucony"}" } }; it.setVolume(1.0f); it.play() }
+                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> selectedOutputId=d.id; val ok=it.setPreferredDevice(d); runOnUiThread { status.text="Żądane wyjście: ${typeName(d)} • preferred=${if(ok) "OK" else "odrzucone"}" } }; it.setVolume(1.0f); it.play(); handler.postDelayed({ val actual=it.routedDevice; runOnUiThread { status.text="AudioTrack faktycznie: ${actual?.let{dev->typeName(dev)} ?: "brak raportowanego urządzenia"}" } },500) }
             } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
         }
     }
@@ -154,7 +155,8 @@ class MainActivity : ComponentActivity() {
                 @Suppress("DEPRECATION") audioManager.startBluetoothSco()
                 @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=true
                 sco=true
-                status.text="Uruchamianie Bluetooth SCO/HFP…"
+                status.text="Uruchamianie Bluetooth SCO/HFP – tylko wejście audio…"
+                handler.postDelayed({ if (running || recorder==null) { try { @Suppress("DEPRECATION") audioManager.isSpeakerphoneOn=true } catch(_:Exception) {} } }, 1400)
                 handler.postDelayed({ createRecorder(input,output) },1200)
             } else createRecorder(input,output)
         } catch(e:Exception) { status.text="Błąd audio: ${e.message}"; stopCapture() }
@@ -205,7 +207,7 @@ class MainActivity : ComponentActivity() {
         try{player?.pause();player?.flush();player?.stop();player?.release()}catch(_:Exception){}
         player=null; worker?.interrupt(); worker=null
         if(sco) {
-            try{@Suppress("DEPRECATION") audioManager.isBluetoothScoOn=false; @Suppress("DEPRECATION") audioManager.stopBluetoothSco(); audioManager.mode=oldMode}catch(_:Exception){}
+            try{@Suppress("DEPRECATION") audioManager.isSpeakerphoneOn=false; @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=false; @Suppress("DEPRECATION") audioManager.stopBluetoothSco(); audioManager.mode=oldMode}catch(_:Exception){}
             sco=false
         }
         if(::status.isInitialized) status.text="Audio zatrzymane."
