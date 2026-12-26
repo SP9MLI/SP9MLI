@@ -185,19 +185,47 @@ class MainActivity : ComponentActivity() {
         } catch(e:Exception) { status.text="Błąd startu: ${e.message}"; stopCapture() }
     }
     private fun captureLoop() {
-        val chunk=ShortArray(1024); var total=0L
+        val chunk=ShortArray(1024)
+        var total=0L
+        var lastDataAt=android.os.SystemClock.elapsedRealtime()
+        var silenceWarningShown=false
         while(running) {
-            val n=try{recorder?.read(chunk,0,chunk.size)?:-1}catch(_:Exception){-1}
+            val activeRecorder=recorder ?: break
+            // Non-blocking reads let the worker detect a stalled Bluetooth SCO stream.
+            val n=try { activeRecorder.read(chunk,0,chunk.size,AudioRecord.READ_NON_BLOCKING) }
+                catch(e:Exception) { runOnUiThread { status.text="Wyjątek AudioRecord.read(): ${e.javaClass.simpleName}: ${e.message}" }; -1 }
             if(n>0) {
-                total+=n; var sum=0.0; var peak=0
-                for(i in 0 until n){val v=chunk[i].toInt();sum+=v.toDouble()*v;peak=max(peak,abs(v))}
-                val rms=sqrt(sum/n).toInt(); val db=if(rms==0)-120.0 else 20*log10(rms/32768.0)
-                val copy=chunk.copyOf(n)
-                waterfall.addSamples(copy,n)
-                if(playback) try { val amplified=ShortArray(n); for(i in 0 until n) amplified[i]=(chunk[i].toInt()*playbackGain).coerceIn(Short.MIN_VALUE.toInt(),Short.MAX_VALUE.toInt()).toShort(); val written=player?.write(amplified,0,n,AudioTrack.WRITE_BLOCKING) ?: -1; if(written<0) runOnUiThread { status.text="Błąd AudioTrack.write(): $written" } } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
+                lastDataAt=android.os.SystemClock.elapsedRealtime()
+                silenceWarningShown=false
+                total+=n
+                var sum=0.0; var peak=0
+                for(i in 0 until n) { val v=chunk[i].toInt(); sum+=v.toDouble()*v; peak=max(peak,abs(v)) }
+                val rms=sqrt(sum/n).toInt()
+                val db=if(rms==0)-120.0 else 20*log10(rms/32768.0)
+                waterfall.addSamples(chunk,n)
+                if(playback) try {
+                    val amplified=ShortArray(n)
+                    for(i in 0 until n) amplified[i]=(chunk[i].toInt()*playbackGain).coerceIn(Short.MIN_VALUE.toInt(),Short.MAX_VALUE.toInt()).toShort()
+                    val written=player?.write(amplified,0,n,AudioTrack.WRITE_BLOCKING) ?: -1
+                    if(written<0) runOnUiThread { status.text="Błąd AudioTrack.write(): $written" }
+                } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
                 runOnUiThread { levels.text="Próbki: $total  RMS: $rms  PEAK: $peak  ${"%.1f".format(java.util.Locale.US,db)} dBFS" }
-            } else if(n<0) runOnUiThread{status.text="Błąd AudioRecord.read(): $n"}
+            } else if(n<0) {
+                runOnUiThread { status.text="Błąd AudioRecord.read(): $n • stan=${activeRecorder.recordingState}" }
+                break
+            } else {
+                val stalledFor=android.os.SystemClock.elapsedRealtime()-lastDataAt
+                if(stalledFor>3000 && !silenceWarningShown) {
+                    silenceWarningShown=true
+                    runOnUiThread {
+                        status.text="BRAK PRÓBEK od 3 s • AudioRecord=${activeRecorder.recordingState} • SCO=${if(sco) "włączone" else "wyłączone"}"
+                        levels.text="Próbki: $total • wejście chwilowo nie dostarcza danych"
+                    }
+                }
+                try { Thread.sleep(10) } catch(_:InterruptedException) { break }
+            }
         }
+        if(running) runOnUiThread { status.text="Wątek przechwytywania zakończył pracę." }
     }
     private fun stopCapture() {
         running=false
