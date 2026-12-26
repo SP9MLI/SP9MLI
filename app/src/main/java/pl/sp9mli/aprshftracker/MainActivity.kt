@@ -39,6 +39,26 @@ class MainActivity : ComponentActivity() {
     private var selectedOutputId: Int = -1
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
+    private var routeWatchActive = false
+    private val routeWatch = object : Runnable {
+        override fun run() {
+            if (!routeWatchActive || !running) return
+            val rec = recorder
+            val track = player
+            val actualIn = if (Build.VERSION.SDK_INT >= 24) rec?.routedDevice else null
+            val actualOut = track?.routedDevice
+            val wantedIn = inputs.getOrNull(inputSpinner.selectedItemPosition)
+            val wantedOut = outputs.getOrNull(outputSpinner.selectedItemPosition)
+            val inputOk = actualIn == null || wantedIn == null || actualIn.id == wantedIn.id
+            val outputOk = !playback || actualOut == null || wantedOut == null || actualOut.id == wantedOut.id
+            if (!inputOk) rec?.setPreferredDevice(wantedIn)
+            if (playback && !outputOk) track?.setPreferredDevice(wantedOut)
+            if (!inputOk || !outputOk) {
+                status.text = "ROUTING: przywracanie trasy • wejście=" + (actualIn?.let { typeName(it) } ?: "niezgłoszone") + " • wyjście=" + (actualOut?.let { typeName(it) } ?: "niezgłoszone")
+            }
+            handler.postDelayed(this, 1000)
+        }
+    }
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startCapture()
@@ -180,7 +200,8 @@ class MainActivity : ComponentActivity() {
             rec.startRecording()
             if(rec.recordingState!=AudioRecord.RECORDSTATE_RECORDING) error("AudioRecord nie rozpoczął nagrywania")
             running=true; if(playback) updatePlaybackRoute(); waterfall.sampleRate=rate
-            status.text="RECORDING • ${typeName(input)} • $rate Hz"
+            routeWatchActive=true; handler.removeCallbacks(routeWatch); handler.post(routeWatch)
+            status.text="RECORDING • ${typeName(input)} • $rate Hz • nadzór routingu aktywny"
             worker=Thread { captureLoop() }.apply { name="FX4CR-Audio"; start() }
         } catch(e:Exception) { status.text="Błąd startu: ${e.message}"; stopCapture() }
     }
@@ -229,6 +250,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun stopCapture() {
         running=false
+        routeWatchActive=false; handler.removeCallbacks(routeWatch)
         try{recorder?.stop()}catch(_:Exception){}
         try{recorder?.release()}catch(_:Exception){}
         recorder=null
