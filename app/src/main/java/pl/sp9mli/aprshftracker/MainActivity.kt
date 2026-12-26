@@ -64,7 +64,8 @@ class MainActivity : ComponentActivity() {
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
         button("ZAPISZ USTAWIENIA") { saveSettings(); Toast.makeText(this, "Ustawienia zapisane", Toast.LENGTH_SHORT).show() }
         root.addView(label("WZMOCNIENIE ODSŁUCHU", 14f))
-        val gainLabel = label("Wzmocnienie: ${prefs.getInt("gain", 20)}×", 13f)
+        playbackGain=prefs.getInt("gain",20).coerceIn(1,40)
+        val gainLabel = label("Wzmocnienie: ${playbackGain}×", 13f)
         root.addView(gainLabel)
         val gainBar = SeekBar(this).apply { max=40; progress=prefs.getInt("gain",20).coerceIn(1,40)-1; setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener { override fun onProgressChanged(seekBar:SeekBar?, progress:Int, fromUser:Boolean) { playbackGain=progress+1; gainLabel.text="Wzmocnienie: ${playbackGain}×" }; override fun onStartTrackingTouch(seekBar:SeekBar?) {}; override fun onStopTrackingTouch(seekBar:SeekBar?) {} }) }
         root.addView(gainBar)
