@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
     private var rate = 48000
     private var maxHz = 4000
     private var playback = false
+    private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -60,10 +61,12 @@ class MainActivity : ComponentActivity() {
         root.addView(label("WYJŚCIE AUDIO — ODSŁUCH", 14f))
         outputSpinner = Spinner(this); root.addView(outputSpinner)
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
+        button("ZAPISZ USTAWIENIA") { saveSettings(); Toast.makeText(this, "Ustawienia zapisane", Toast.LENGTH_SHORT).show() }
         monitor = CheckBox(this).apply {
             text = "Odsłuchuj przechwycone audio"
-            isChecked = false
-            setOnCheckedChangeListener { _, checked -> playback = checked }
+            isChecked = prefs.getBoolean("playback", false)
+            playback = isChecked
+            setOnCheckedChangeListener { _, checked -> playback = checked; updatePlaybackRoute() }
         }
         root.addView(monitor)
         status = label("Audio zatrzymane.")
@@ -73,7 +76,7 @@ class MainActivity : ComponentActivity() {
         button("STOP AUDIO") { stopCapture() }
         root.addView(label("ZAKRES WODOSPADU (Hz)", 14f))
         val rangeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
-        rangeField = EditText(this).apply { setText("4000"); inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true) }
+        rangeField = EditText(this).apply { setText(prefs.getInt("maxHz", 4000).toString()); inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true) }
         rangeRow.addView(rangeField, LinearLayout.LayoutParams(0, dp(52), 1f))
         rangeRow.addView(Button(this).apply { text="USTAW"; setOnClickListener {
             val value = rangeField.text.toString().toIntOrNull()
@@ -116,11 +119,26 @@ class MainActivity : ComponentActivity() {
         runOnUiThread {
             inputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, inputs.map{typeName(it)}.ifEmpty{listOf("Brak wejść audio")})
             outputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, outputs.map{typeName(it)}.ifEmpty{listOf("Brak wyjść audio")})
+            val inId=prefs.getInt("inputId", -1); val outId=prefs.getInt("outputId", -1)
+            inputs.indexOfFirst{it.id==inId}.takeIf{it>=0}?.let{inputSpinner.setSelection(it)}
+            outputs.indexOfFirst{it.id==outId}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)}
             status.text="Wykryto ${inputs.size} wejść i ${outputs.size} wyjść audio."
+        }
+    }
+    private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", monitor.isChecked).apply() }
+    private fun updatePlaybackRoute() {
+        if (!running) return
+        if (!playback) { try { player?.pause(); player?.flush(); player?.release() } catch (_:Exception) {}; player=null; return }
+        if (player==null) {
+            try {
+                val min=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
+                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> it.setPreferredDevice(d) }; it.setVolume(1.0f); it.play() }
+            } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
         }
     }
     private fun startCapture() {
         stopCapture()
+        saveSettings()
         val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run { status.text="Nie znaleziono wejścia audio."; return }
         val output=outputs.getOrNull(outputSpinner.selectedItemPosition)
         try {
@@ -150,12 +168,7 @@ class MainActivity : ComponentActivity() {
         if(rec==null) { status.text="Nie udało się utworzyć AudioRecord."; stopCapture(); return }
         try {
             recorder=rec
-            if(playback) {
-                val min=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
-                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                    .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                    .setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { if(output!=null) it.setPreferredDevice(output); it.play() }
-            }
+            if(playback) updatePlaybackRoute()
             rec.startRecording()
             if(rec.recordingState!=AudioRecord.RECORDSTATE_RECORDING) error("AudioRecord nie rozpoczął nagrywania")
             running=true; waterfall.sampleRate=rate
@@ -191,7 +204,7 @@ class MainActivity : ComponentActivity() {
         }
         if(::status.isInitialized) status.text="Audio zatrzymane."
     }
-    override fun onPause(){super.onPause();stopCapture()}
+    override fun onPause(){super.onPause()}
     override fun onDestroy(){stopCapture();try{audioManager.unregisterAudioDeviceCallback(deviceCallback)}catch(_:Exception){};super.onDestroy()}
 
     private class WaterfallView(c:Context):View(c) {
@@ -225,7 +238,7 @@ class MainActivity : ComponentActivity() {
                 len=len shl 1
             }
             val bins=FloatArray(512);val maxBin=(maxHz.toDouble()*size/sampleRate).toInt().coerceIn(1,size/2)
-            for(x in bins.indices){val bin=(x.toDouble()/(bins.size-1)*maxBin).toInt().coerceIn(1,size/2-1);val mag=hypot(re[bin],im[bin])*2/size;bins[x]=((20*log10(max(mag,1e-7))+100)/80).toFloat().coerceIn(0f,1f)}
+            for(x in bins.indices){val bin=(x.toDouble()/(bins.size-1)*maxBin).toInt().coerceIn(1,size/2-1);val mag=hypot(re[bin],im[bin])*2/size;bins[x]=((20*log10(max(mag,1e-7))+90)/65).toFloat().coerceIn(0f,1f)}
             synchronized(lock){for(r in rows.size-1 downTo 1)rows[r]=rows[r-1].copyOf();rows[0]=bins;rowCount=min(rowCount+1,rows.size)}
             postInvalidate()
         }
