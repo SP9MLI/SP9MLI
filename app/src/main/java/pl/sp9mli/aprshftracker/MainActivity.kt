@@ -10,6 +10,10 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.*
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -40,6 +44,22 @@ class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private var routeWatchActive = false
+    private val logFile by lazy { File(filesDir, "fx4cr_audio_lab.log") }
+    private val logLock = Any()
+    private var lastSampleLogAt = 0L
+    private val exportLog = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) try {
+            contentResolver.openOutputStream(uri)?.use { out -> logFile.inputStream().use { it.copyTo(out) } }
+            Toast.makeText(this, "Log wyeksportowany", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) { Toast.makeText(this, "Błąd eksportu: ${e.message}", Toast.LENGTH_LONG).show() }
+    }
+    private fun logEvent(message: String) {
+        try { synchronized(logLock) {
+            if (logFile.exists() && logFile.length() > 512 * 1024) logFile.writeText("Log obcięty po przekroczeniu 512 KB\\n")
+            val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+            logFile.appendText("$stamp | $message\\n")
+        } } catch (_: Exception) { }
+    }
     private val routeWatch = object : Runnable {
         override fun run() {
             if (!routeWatchActive || !running) return
@@ -100,6 +120,8 @@ class MainActivity : ComponentActivity() {
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
         root.addView(status); root.addView(levels)
+        button("ZAPISZ / UDOSTĘPNIJ LOG") { if (!logFile.exists()) logEvent("Eksport ręczny"); exportLog.launch("FX4CR-AudioLab-log.txt") }
+        button("WYCZYŚĆ LOG") { synchronized(logLock) { logFile.writeText("") }; logEvent("Log wyczyszczony"); Toast.makeText(this, "Log wyczyszczony", Toast.LENGTH_SHORT).show() }
         button("START AUDIO") { requestPermission() }
         button("STOP AUDIO") { stopCapture() }
         root.addView(label("ZAKRES WODOSPADU (Hz)", 14f))
@@ -169,6 +191,7 @@ class MainActivity : ComponentActivity() {
         saveSettings()
         val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run { status.text="Nie znaleziono wejścia audio."; return }
         val output=outputs.getOrNull(outputSpinner.selectedItemPosition)
+        logEvent("START requested input=" + typeName(input) + " output=" + (output?.let { typeName(it) } ?: "none") + " playback=" + playback)
         try {
             if(input.type==AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
                 oldMode=audioManager.mode; audioManager.mode=AudioManager.MODE_IN_COMMUNICATION
@@ -197,10 +220,12 @@ class MainActivity : ComponentActivity() {
         if(rec==null) { status.text="Nie udało się utworzyć AudioRecord."; stopCapture(); return }
         try {
             recorder=rec
+            logEvent("RECORDER created rate=$rate state=${rec.state}")
             rec.startRecording()
             if(rec.recordingState!=AudioRecord.RECORDSTATE_RECORDING) error("AudioRecord nie rozpoczął nagrywania")
             running=true; if(playback) updatePlaybackRoute(); waterfall.sampleRate=rate
             routeWatchActive=true; handler.removeCallbacks(routeWatch); handler.post(routeWatch)
+            logEvent("CAPTURE_STARTED rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "null"}")
             status.text="RECORDING • ${typeName(input)} • $rate Hz • nadzór routingu aktywny"
             worker=Thread { captureLoop() }.apply { name="FX4CR-Audio"; start() }
         } catch(e:Exception) { status.text="Błąd startu: ${e.message}"; stopCapture() }
@@ -216,6 +241,8 @@ class MainActivity : ComponentActivity() {
             val n=try { activeRecorder.read(chunk,0,chunk.size,AudioRecord.READ_NON_BLOCKING) }
                 catch(e:Exception) { runOnUiThread { status.text="Wyjątek AudioRecord.read(): ${e.javaClass.simpleName}: ${e.message}" }; -1 }
             if(n>0) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastSampleLogAt >= 2000) { lastSampleLogAt = now; logEvent("AUDIO total=$total recorder=${activeRecorder.state}/${activeRecorder.recordingState} input=${activeRecorder.routedDevice?.let { typeName(it) } ?: "null"} output=${player?.routedDevice?.let { typeName(it) } ?: "null"}") }
                 lastDataAt=android.os.SystemClock.elapsedRealtime()
                 silenceWarningShown=false
                 total+=n
@@ -232,12 +259,14 @@ class MainActivity : ComponentActivity() {
                 } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
                 runOnUiThread { levels.text="Próbki: $total  RMS: $rms  PEAK: $peak  ${"%.1f".format(java.util.Locale.US,db)} dBFS" }
             } else if(n<0) {
+                logEvent("ERROR AudioRecord.read=$n state=${activeRecorder.state} recordingState=${activeRecorder.recordingState}")
                 runOnUiThread { status.text="Błąd AudioRecord.read(): $n • stan=${activeRecorder.recordingState}" }
                 break
             } else {
                 val stalledFor=android.os.SystemClock.elapsedRealtime()-lastDataAt
                 if(stalledFor>3000 && !silenceWarningShown) {
                     silenceWarningShown=true
+                    logEvent("WATCHDOG no samples for ${stalledFor}ms recorder=${activeRecorder.state}/${activeRecorder.recordingState} SCO=$sco")
                     runOnUiThread {
                         status.text="BRAK PRÓBEK od 3 s • AudioRecord=${activeRecorder.recordingState} • SCO=${if(sco) "włączone" else "wyłączone"}"
                         levels.text="Próbki: $total • wejście chwilowo nie dostarcza danych"
@@ -246,9 +275,11 @@ class MainActivity : ComponentActivity() {
                 try { Thread.sleep(10) } catch(_:InterruptedException) { break }
             }
         }
+        logEvent("CAPTURE_THREAD_EXIT running=$running")
         if(running) runOnUiThread { status.text="Wątek przechwytywania zakończył pracę." }
     }
     private fun stopCapture() {
+        logEvent("STOP requested running=$running SCO=$sco")
         running=false
         routeWatchActive=false; handler.removeCallbacks(routeWatch)
         try{recorder?.stop()}catch(_:Exception){}
@@ -260,6 +291,7 @@ class MainActivity : ComponentActivity() {
             try{@Suppress("DEPRECATION") audioManager.isSpeakerphoneOn=false; @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=false; @Suppress("DEPRECATION") audioManager.stopBluetoothSco(); audioManager.mode=oldMode}catch(_:Exception){}
             sco=false
         }
+        logEvent("STOP completed")
         if(::status.isInitialized) status.text="Audio zatrzymane."
     }
     override fun onPause(){super.onPause()}
