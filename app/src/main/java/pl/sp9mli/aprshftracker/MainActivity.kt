@@ -462,6 +462,7 @@ class MainActivity : ComponentActivity() {
                         "source=" + cfg.clientAudioSource + " device=" + (dev?.let { typeName(it) } ?: "null") + " silenced=" + silenced + " session=" + cfg.clientAudioSessionId
                     })
                 } catch (e: Exception) { logEvent("RECORDING_CONFIG_QUERY_ERROR " + e.javaClass.simpleName + ": " + e.message) }
+            }
             status.text="RECORDING • ${typeName(input)} • $rate Hz • szczegółowa diagnostyka aktywna"
             playbackQueue.clear(); fftQueue.clear()
             if(fftWorker?.isAlive != true) fftWorker=Thread { fftLoop() }.apply { name="FX4CR-FFT"; start() }
