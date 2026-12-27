@@ -120,14 +120,22 @@ class MainActivity : ComponentActivity() {
         fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setPadding(0,8,0,6) }
         fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text=s; setOnClickListener { action() } }) }
         root.addView(label("SP9MLI  •  FX-4CR AUDIO LAB", 23f))
-        root.addView(label("Audio capture 16 kHz PCM16  |  FFT waterfall  |  odsłuch tymczasowo wyłączony", 13f))
+        root.addView(label("Audio capture 16 kHz PCM16  |  FFT waterfall  |  odsłuch opcjonalny", 13f))
         root.addView(label("WEJŚCIE AUDIO", 14f))
         inputSpinner = Spinner(this); root.addView(inputSpinner)
-        outputSpinner = Spinner(this)
+        root.addView(label("WYJŚCIE AUDIO", 14f))
+        outputSpinner = Spinner(this); root.addView(outputSpinner)
+        monitor = CheckBox(this).apply { text = "ODSŁUCH NA GŁOŚNIKU"; isChecked = prefs.getBoolean("playback", false) }
+        playback = monitor.isChecked
+        root.addView(monitor)
+        monitor.setOnCheckedChangeListener { _, checked ->
+            playback = checked
+            saveSettings()
+            if (running) updatePlaybackRoute()
+            status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
+        }
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
         button("ZAPISZ USTAWIENIA") { saveSettings(); Toast.makeText(this, "Ustawienia zapisane", Toast.LENGTH_SHORT).show() }
-        playback = false
-        monitor = CheckBox(this).apply { isChecked = false }
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
         root.addView(status); root.addView(levels)
@@ -186,7 +194,7 @@ class MainActivity : ComponentActivity() {
             status.text="Wykryto ${inputs.size} wejść i ${outputs.size} wyjść audio."
         }
     }
-    private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", false).putInt("gain", playbackGain).apply() }
+    private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", playback).putInt("gain", playbackGain).apply() }
     private fun updatePlaybackRoute() {
         if (!running) return
         if (!playback) { try { player?.pause(); player?.flush(); player?.release() } catch (_:Exception) {}; player=null; return }
@@ -203,7 +211,7 @@ class MainActivity : ComponentActivity() {
         sessionId = session
         saveSettings()
         val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run { status.text="Nie znaleziono wejścia audio."; return }
-        val output:AudioDeviceInfo?=null
+        val output:AudioDeviceInfo?=outputs.getOrNull(outputSpinner.selectedItemPosition)
         totalSamples=0L; lastReadCompletedAt=0L; readInProgressSince=0L
         logEvent("START session=$session input=" + typeName(input) + " output=" + (output?.let { typeName(it) } ?: "none") + " playback=" + playback)
         try {
@@ -277,7 +285,7 @@ class MainActivity : ComponentActivity() {
             status.text="RECORDING • ${typeName(input)} • $rate Hz • szczegółowa diagnostyka aktywna"
             playbackQueue.clear(); fftQueue.clear()
             if(fftWorker?.isAlive != true) fftWorker=Thread { fftLoop() }.apply { name="FX4CR-FFT"; start() }
-            worker=Thread { captureLoop(session,rec) }.apply { name="FX4CR-Capture"; start() }
+            worker=Thread { captureLoop(session,rec) }.apply { name="FX4CR-Capture"; start() }\n            if (playback) updatePlaybackRoute()
             diagnosticActive=true; handler.removeCallbacks(diagnostic); handler.post(diagnostic)
         } catch(e:Exception) {
             logEvent("RECORDER_START_EXCEPTION session=$session ${e.javaClass.simpleName}: ${e.message}")
