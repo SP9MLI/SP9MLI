@@ -135,6 +135,14 @@ class MainActivity : ComponentActivity() {
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
         }
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
+        button("DIAGNOSTYKA WSZYSTKICH URZĄDZEŃ") {
+            val report = deviceDiagnostics()
+            logEvent("DEVICE_DIAGNOSTICS\\n" + report)
+            android.app.AlertDialog.Builder(this).setTitle("Urządzenia audio – diagnostyka").setMessage(report)
+                .setPositiveButton("OK", null)
+                .setNeutralButton("UDOSTĘPNIJ LOG") { _, _ -> exportLog.launch("FX4CR-AudioLab-diagnostics.txt") }
+                .show()
+        }
         button("ZAPISZ USTAWIENIA") { saveSettings(); Toast.makeText(this, "Ustawienia zapisane", Toast.LENGTH_SHORT).show() }
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
@@ -174,14 +182,32 @@ class MainActivity : ComponentActivity() {
         val t = when(d.type) {
             AudioDeviceInfo.TYPE_BUILTIN_MIC -> "mikrofon telefonu"
             AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "głośnik telefonu"
-            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth SCO/HFP"
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "Bluetooth SCO / HFP / HSP"
             AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth A2DP"
+            AudioDeviceInfo.TYPE_BLE_HEADSET -> "Bluetooth LE Audio Headset"
+            AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth LE Audio Speaker"
+            AudioDeviceInfo.TYPE_BLE_BROADCAST -> "Bluetooth LE Audio Broadcast"
             AudioDeviceInfo.TYPE_WIRED_HEADSET -> "zestaw przewodowy"
             AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB audio"
             else -> "typ ${d.type}"
         }
         return "ID ${d.id} • ${d.productName} • $t"
     }
+    private fun deviceDiagnostics(): String {
+        val all = audioManager.getDevices(AudioManager.GET_DEVICES_ALL).toList()
+        fun describe(d: AudioDeviceInfo): String {
+            val role = when { d.isSource && d.isSink -> "WEJŚCIE + WYJŚCIE"; d.isSource -> "WEJŚCIE"; d.isSink -> "WYJŚCIE"; else -> "BRAK ROLI" }
+            val rates = d.sampleRates?.joinToString() ?: "brak danych"
+            val channels = d.channelCounts?.joinToString() ?: "brak danych"
+            val enc = d.encodings?.joinToString() ?: "brak danych"
+            return typeName(d) + "\\n  rola=" + role + ", type=" + d.type + ", source=" + d.isSource + ", sink=" + d.isSink + "\\n  sampleRates=[" + rates + "]\\n  channelCounts=[" + channels + "]\\n  encodings=[" + enc + "]"
+        }
+        val inputsText = all.filter { it.isSource }.joinToString("\\n\\n") { describe(it) }.ifEmpty { "Brak wejść" }
+        val outputsText = all.filter { it.isSink }.joinToString("\\n\\n") { describe(it) }.ifEmpty { "Brak wyjść" }
+        val comm = if (Build.VERSION.SDK_INT >= 31) audioManager.availableCommunicationDevices.joinToString("\\n\\n") { describe(it) }.ifEmpty { "Brak urządzeń komunikacyjnych" } else "API poniżej 31"
+        return "WEJŚCIA AUDIO\\n" + inputsText + "\\n\\nWYJŚCIA AUDIO\\n" + outputsText + "\\n\\nURZĄDZENIA KOMUNIKACYJNE\\n" + comm
+    }
+
     private fun refreshDevices() {
         val all=audioManager.getDevices(AudioManager.GET_DEVICES_ALL).toList()
         inputs=all.filter{it.isSource}; outputs=all.filter{it.isSink}
