@@ -126,14 +126,14 @@ class MainActivity : ComponentActivity() {
         inputSpinner = Spinner(this); root.addView(inputSpinner)
         root.addView(label("WYJŚCIE AUDIO", 14f))
         outputSpinner = Spinner(this); root.addView(outputSpinner)
-        playbackGain = prefs.getInt("gain", 20).coerceIn(1, 40)
+        playbackGain = prefs.getInt("gain", 20).coerceIn(1, 100)
         monitor = CheckBox(this).apply { text = "ODSŁUCH NA GŁOŚNIKU"; isChecked = prefs.getBoolean("playback", false) }
         playback = monitor.isChecked
         root.addView(monitor)
-        gainLabel = label("WZMOCNIENIE ODSŁUCHU: ${playbackGain}×", 14f)
+        gainLabel = label("WZMOCNIENIE ODSŁUCHU: ${playbackGain}× / 100×", 14f)
         root.addView(gainLabel)
         root.addView(SeekBar(this).apply {
-            max = 39
+            max = 99
             progress = playbackGain - 1
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
