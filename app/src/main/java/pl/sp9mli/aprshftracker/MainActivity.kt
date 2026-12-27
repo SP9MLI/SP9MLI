@@ -43,6 +43,8 @@ class MainActivity : ComponentActivity() {
     private val playbackQueue = ArrayBlockingQueue<ShortArray>(12)
     private val fftQueue = ArrayBlockingQueue<ShortArray>(12)
     private var sco = false
+    private var modernCommunicationRoute = false
+    private var lastLoggedRecordingConfig = ""
     private var oldMode = AudioManager.MODE_NORMAL
     private var rate = 12000
     private var maxHz = 4000
@@ -114,6 +116,20 @@ class MainActivity : ComponentActivity() {
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) = refreshDevices()
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) = refreshDevices()
+    }
+
+    private val recordingCallback = object : AudioManager.AudioRecordingCallback() {
+        override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+            val summary = configs.joinToString(" || ") { config ->
+                val device = config.audioDevice
+                val silenced = if (Build.VERSION.SDK_INT >= 29) config.isClientSilenced else false
+                "source=" + config.clientAudioSource + " device=" + (device?.let { typeName(it) } ?: "null") + " silenced=" + silenced + " session=" + config.clientAudioSessionId
+            }
+            if (summary != lastLoggedRecordingConfig) {
+                lastLoggedRecordingConfig = summary
+                logEvent("RECORDING_CONFIG_CHANGED activeCount=" + configs.size + " " + summary)
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -217,6 +233,11 @@ class MainActivity : ComponentActivity() {
     }
     private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", playback).putInt("gain", playbackGain).apply() }
     private fun toggleCommunicationSpeakerTest() {
+        if (running) {
+            status.text = "Zatrzymaj nasłuch przed testem routingu – test może zmienić trasę SCO."
+            logEvent("COMM_DEVICE_TEST_BLOCKED reason=capture_running")
+            return
+        }
         if (Build.VERSION.SDK_INT < 31) {
             Toast.makeText(this, "setCommunicationDevice wymaga Androida 12 lub nowszego.", Toast.LENGTH_LONG).show()
             return
@@ -254,6 +275,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun playSpeakerTestTone() {
+        if (running) {
+            status.text = "Zatrzymaj nasłuch przed testem tonu – nie uruchamiamy drugiego AudioTrack podczas odbioru."
+            logEvent("TONE_TEST_BLOCKED reason=capture_running")
+            return
+        }
         val existing = toneWorker
         if (existing?.isAlive == true) {
             status.text = "Test tonu już trwa."
@@ -343,10 +369,26 @@ class MainActivity : ComponentActivity() {
             if(input.type==AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
                 oldMode=audioManager.mode
                 audioManager.mode=AudioManager.MODE_IN_COMMUNICATION
-                @Suppress("DEPRECATION") audioManager.startBluetoothSco()
-                @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=true
+                modernCommunicationRoute=false
+                if (Build.VERSION.SDK_INT >= 31) {
+                    val commDevice = audioManager.availableCommunicationDevices.firstOrNull {
+                        it.id == input.id && it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    } ?: audioManager.availableCommunicationDevices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    }
+                    if (commDevice != null) {
+                        modernCommunicationRoute = audioManager.setCommunicationDevice(commDevice)
+                        logEvent("COMMUNICATION_ROUTE_REQUEST session=" + session + " requested=" + typeName(commDevice) + " accepted=" + modernCommunicationRoute)
+                    } else {
+                        logEvent("COMMUNICATION_ROUTE_UNAVAILABLE session=" + session + " available=" + audioManager.availableCommunicationDevices.joinToString { typeName(it) })
+                    }
+                }
+                if (!modernCommunicationRoute) {
+                    @Suppress("DEPRECATION") audioManager.startBluetoothSco()
+                    @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=true
+                    logEvent("SCO_START_REQUEST session=" + session + " legacy=true mode=" + audioManager.mode + " scoOn=" + audioManager.isBluetoothScoOn)
+                }
                 sco=true
-                logEvent("SCO_START_REQUEST session=$session mode=${audioManager.mode} scoOn=${audioManager.isBluetoothScoOn}")
                 status.text="Uruchamianie Bluetooth SCO/HFP – oczekiwanie na audio…"
                 val recorderTask = Runnable {
                     if (session != sessionId) { logEvent("STALE_RECORDER_CALLBACK ignored session=$session current=$sessionId"); return@Runnable }
@@ -369,7 +411,9 @@ class MainActivity : ComponentActivity() {
         val r=16000
         val encoding=AudioFormat.ENCODING_PCM_16BIT
         val min=AudioRecord.getMinBufferSize(r,AudioFormat.CHANNEL_IN_MONO,encoding)
-        logEvent("RECORDER_CONFIG session=$session requestedInput=${typeName(input)} source=MIC rate=$r encoding=PCM16 minBuffer=$min")
+        val audioSource = if (input.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.MIC
+        val sourceName = if (audioSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION) "VOICE_COMMUNICATION" else "MIC"
+        logEvent("RECORDER_CONFIG session=" + session + " requestedInput=" + typeName(input) + " source=" + sourceName + " sourceId=" + audioSource + " rate=" + r + " encoding=PCM16 minBuffer=" + min + " mode=" + audioManager.mode)
         if(min<=0) {
             logEvent("RECORDER_CREATE_FAILED session=$session minBufferSize=$min")
             status.text="Android nie obsługuje konfiguracji 16 kHz PCM16 (kod $min)."
@@ -377,7 +421,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val rec=try {
-            AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
+            AudioRecord.Builder().setAudioSource(audioSource)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(r).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(encoding).build())
                 .setBufferSizeInBytes(max(min*2,r*2)).build()
         } catch(e:Exception) {
@@ -406,7 +450,18 @@ class MainActivity : ComponentActivity() {
             // Playback intentionally disabled in 0.4.1: isolate Bluetooth capture and waterfall.
             waterfall.sampleRate=rate
             routeWatchActive=true; handler.removeCallbacks(routeWatch); handler.post(routeWatch)
-            logEvent("CAPTURE_STARTED session=$session rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "null"} mode=${audioManager.mode}")
+            logEvent("CAPTURE_STARTED session=" + session + " rate=" + rate + " recordingState=" + rec.recordingState + " source=" + sourceName + " route=" + (rec.routedDevice?.let { typeName(it) } ?: "null") + " mode=" + audioManager.mode)
+            if (Build.VERSION.SDK_INT >= 24) {
+                try { audioManager.registerAudioRecordingCallback(recordingCallback, handler) }
+                catch (e: Exception) { logEvent("RECORDING_CALLBACK_REGISTER_ERROR " + e.javaClass.simpleName + ": " + e.message) }
+                try {
+                    val active = audioManager.activeRecordingConfigurations
+                    logEvent("RECORDING_CONFIG_INITIAL count=" + active.size + " " + active.joinToString(" || ") { cfg ->
+                        val dev = cfg.audioDevice
+                        val silenced = if (Build.VERSION.SDK_INT >= 29) cfg.isClientSilenced else false
+                        "source=" + cfg.clientAudioSource + " device=" + (dev?.let { typeName(it) } ?: "null") + " silenced=" + silenced + " session=" + cfg.clientAudioSessionId
+                    })
+                } catch (e: Exception) { logEvent("RECORDING_CONFIG_QUERY_ERROR " + e.javaClass.simpleName + ": " + e.message) }
             status.text="RECORDING • ${typeName(input)} • $rate Hz • szczegółowa diagnostyka aktywna"
             playbackQueue.clear(); fftQueue.clear()
             if(fftWorker?.isAlive != true) fftWorker=Thread { fftLoop() }.apply { name="FX4CR-FFT"; start() }
@@ -500,8 +555,20 @@ class MainActivity : ComponentActivity() {
         try{player?.pause();player?.flush();player?.stop();player?.release()}catch(_:Exception){}
         player=null; worker?.interrupt(); worker=null; playbackWorker?.interrupt(); playbackWorker=null; fftWorker?.interrupt(); fftWorker=null; playbackQueue.clear(); fftQueue.clear()
         if (Build.VERSION.SDK_INT >= 31 && communicationSpeakerTest) { try { audioManager.clearCommunicationDevice() } catch (_: Exception) {}; communicationSpeakerTest=false }
+        if (Build.VERSION.SDK_INT >= 24) {
+            try { audioManager.unregisterAudioRecordingCallback(recordingCallback) } catch (_: Exception) {}
+        }
         if(sco) {
-            try{@Suppress("DEPRECATION") audioManager.isBluetoothScoOn=false; @Suppress("DEPRECATION") audioManager.stopBluetoothSco(); audioManager.mode=oldMode}catch(_:Exception){}
+            try {
+                if (Build.VERSION.SDK_INT >= 31 && modernCommunicationRoute) {
+                    audioManager.clearCommunicationDevice()
+                } else {
+                    @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=false
+                    @Suppress("DEPRECATION") audioManager.stopBluetoothSco()
+                }
+                audioManager.mode=oldMode
+            } catch(_:Exception) {}
+            modernCommunicationRoute=false
             sco=false
         }
         logEvent("STOP completed stoppedSession=$stoppingSession currentSession=$sessionId")
