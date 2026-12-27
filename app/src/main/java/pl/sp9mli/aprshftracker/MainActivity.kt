@@ -36,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private var player: AudioTrack? = null
     private var worker: Thread? = null
     private var playbackWorker: Thread? = null
+    @Volatile private var toneWorker: Thread? = null
     private var fftWorker: Thread? = null
     @Volatile private var running = false
     @Volatile private var playback = false
@@ -154,6 +155,7 @@ class MainActivity : ComponentActivity() {
         }
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
         button("TEST ROUTINGU: GŁOŚNIK SYSTEMOWY") { toggleCommunicationSpeakerTest() }
+        button("TEST GŁOŚNIKA: TON 1 kHz / 1 s") { playSpeakerTestTone() }
         button("ZAPISZ USTAWIENIA") { saveSettings(); Toast.makeText(this, "Ustawienia zapisane", Toast.LENGTH_SHORT).show() }
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
@@ -251,6 +253,62 @@ class MainActivity : ComponentActivity() {
         }, 1500)
     }
 
+    private fun playSpeakerTestTone() {
+        val existing = toneWorker
+        if (existing?.isAlive == true) {
+            status.text = "Test tonu już trwa."
+            return
+        }
+        val speaker = outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        if (speaker == null) {
+            status.text = "Nie wykryto głośnika telefonu."
+            logEvent("TONE_TEST_ABORT builtin_speaker_not_found")
+            return
+        }
+        val testRate = 16000
+        val samples = ShortArray(testRate)
+        val amplitude = 0.18
+        for (i in samples.indices) {
+            samples[i] = (sin(2.0 * PI * 1000.0 * i / testRate) * Short.MAX_VALUE * amplitude).toInt().toShort()
+        }
+        toneWorker = Thread {
+            var track: AudioTrack? = null
+            try {
+                val min = AudioTrack.getMinBufferSize(testRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                if (min <= 0) error("getMinBufferSize=$min")
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build())
+                    .setAudioFormat(AudioFormat.Builder()
+                        .setSampleRate(testRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build())
+                    .setBufferSizeInBytes(max(min, testRate / 2))
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                val accepted = track.setPreferredDevice(speaker)
+                track.setVolume(1.0f)
+                track.play()
+                val before = track.routedDevice
+                logEvent("TONE_TEST_START freq=1000Hz durationMs=1000 amplitude=0.18 mode=MEDIA modeManager=${audioManager.mode} preferredAccepted=$accepted requested=${typeName(speaker)} actualBefore=${before?.let { typeName(it) } ?: "null"} musicVolume=${audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)}/${audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)} voiceVolume=${audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL)}/${audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)} trackState=${track.state}/${track.playState}")
+                val written = track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+                logEvent("TONE_TEST_WRITE written=$written expected=${samples.size} trackState=${track.state}/${track.playState} actual=${track.routedDevice?.let { typeName(it) } ?: "null"}")
+                Thread.sleep(1200)
+                logEvent("TONE_TEST_END actual=${track.routedDevice?.let { typeName(it) } ?: "null"}")
+                runOnUiThread { status.text = "Test tonu zakończony. Czy było słychać 1 kHz?" }
+            } catch (e: Exception) {
+                logEvent("TONE_TEST_ERROR ${e.javaClass.simpleName}: ${e.message}")
+                runOnUiThread { status.text = "Błąd testu głośnika: ${e.message}" }
+            } finally {
+                try { track?.pause(); track?.flush(); track?.stop(); track?.release() } catch (_: Exception) {}
+                toneWorker = null
+            }
+        }.apply { name = "FX4CR-SpeakerToneTest"; start() }
+    }
+
     private fun updatePlaybackRoute() {
         if (!running) return
         if (!playback) {
@@ -311,7 +369,7 @@ class MainActivity : ComponentActivity() {
         val r=16000
         val encoding=AudioFormat.ENCODING_PCM_16BIT
         val min=AudioRecord.getMinBufferSize(r,AudioFormat.CHANNEL_IN_MONO,encoding)
-        logEvent("RECORDER_CONFIG session=$session rate=$r encoding=PCM16 minBuffer=$min")
+        logEvent("RECORDER_CONFIG session=$session requestedInput=${typeName(input)} source=MIC rate=$r encoding=PCM16 minBuffer=$min")
         if(min<=0) {
             logEvent("RECORDER_CREATE_FAILED session=$session minBufferSize=$min")
             status.text="Android nie obsługuje konfiguracji 16 kHz PCM16 (kod $min)."
@@ -391,6 +449,7 @@ class MainActivity : ComponentActivity() {
                 offerLatest(fftQueue,pcm)
                 if(playback) offerLatest(playbackQueue,pcm)
                 if(total==n.toLong() || total % 8192L < n) logEvent("CAPTURE session=$session samples=$total read=$n rate=$rate format=PCM16 recorder=${activeRecorder.state}/${activeRecorder.recordingState}")
+                if (total == n.toLong() || total % 16384L < n) logEvent("CAPTURE_LEVEL session=$session samples=$total rms=$rms peak=$peak dbfs=" + "%.1f".format(java.util.Locale.US,db) + " input=${activeRecorder.routedDevice?.let { typeName(it) } ?: "null"}")
                 runOnUiThread { levels.text="Próbki: $total  RMS: $rms  PEAK: $peak  " + "%.1f".format(java.util.Locale.US,db) + " dBFS" }
             } else if(n<0) {
                 logEvent("READ_ERROR session=$session code=$n state=${activeRecorder.state} recordingState=${activeRecorder.recordingState}")
