@@ -217,7 +217,7 @@ class MainActivity : ComponentActivity() {
         if (!playback) {
             try { player?.pause(); player?.flush(); player?.release() } catch (_:Exception) {}
             player=null; playbackWorker?.interrupt(); playbackWorker=null; playbackQueue.clear()
-            @Suppress("DEPRECATION") audioManager.isSpeakerphoneOn = false
+            logEvent("SPEAKERPHONE_GLOBAL_ROUTE skipped=true playback=false")
             return
         }
         if (player==null) {
@@ -227,8 +227,7 @@ class MainActivity : ComponentActivity() {
                     val speakerIndex = outputs.indexOfFirst { it.id == speaker.id }
                     if (speakerIndex >= 0 && outputSpinner.selectedItemPosition != speakerIndex) outputSpinner.setSelection(speakerIndex)
                 }
-                @Suppress("DEPRECATION") audioManager.isSpeakerphoneOn = true
-                logEvent("SPEAKERPHONE_REQUEST enabled=true mode=${audioManager.mode} speaker=${speaker?.let { typeName(it) } ?: "not-found"}")
+                logEvent("SPEAKERPHONE_GLOBAL_ROUTE skipped=true mode=${audioManager.mode} preferredSpeaker=${speaker?.let { typeName(it) } ?: "not-found"}")
                 val min=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
                 if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { (outputs.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.getOrNull(outputSpinner.selectedItemPosition))?.let { d -> selectedOutputId=d.id; val ok=it.setPreferredDevice(d); runOnUiThread { status.text="Żądane wyjście: ${typeName(d)} • preferred=${if(ok) "OK" else "odrzucone"}" } }; it.setVolume(1.0f); it.play(); logEvent("PLAYBACK_TRACK_STARTED session=$sessionId state=${it.state} playState=${it.playState} requested=${(outputs.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.getOrNull(outputSpinner.selectedItemPosition))?.let { d -> typeName(d) } ?: "none"} preferred=${it.preferredDevice?.let { d -> typeName(d) } ?: "null"}"); if(running) startPlaybackWorker(it); handler.postDelayed({ val actual=it.routedDevice; logEvent("PLAYBACK_ROUTE_CHECK session=$sessionId actual=${actual?.let { d -> typeName(d) } ?: "null"}"); runOnUiThread { status.text="Wyjście odsłuchu: ${actual?.let{dev->typeName(dev)} ?: "brak raportowanego urządzenia"}" } },700) }
             } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
