@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private var playbackGain = 20
     private lateinit var gainLabel: TextView
     private var selectedOutputId: Int = -1
+    private var communicationSpeakerTest = false
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
     private var routeWatchActive = false
@@ -152,6 +153,7 @@ class MainActivity : ComponentActivity() {
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
         }
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
+        button("TEST ROUTINGU: GŁOŚNIK SYSTEMOWY") { toggleCommunicationSpeakerTest() }
         button("ZAPISZ USTAWIENIA") { saveSettings(); Toast.makeText(this, "Ustawienia zapisane", Toast.LENGTH_SHORT).show() }
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
@@ -212,6 +214,43 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", playback).putInt("gain", playbackGain).apply() }
+    private fun toggleCommunicationSpeakerTest() {
+        if (Build.VERSION.SDK_INT < 31) {
+            Toast.makeText(this, "setCommunicationDevice wymaga Androida 12 lub nowszego.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val speaker = audioManager.availableCommunicationDevices.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+        }
+        if (!communicationSpeakerTest) {
+            if (speaker == null) {
+                logEvent("COMM_DEVICE_TEST speaker_not_available available=" + audioManager.availableCommunicationDevices.joinToString { typeName(it) })
+                status.text = "Android nie udostępnia głośnika jako urządzenia komunikacyjnego."
+                return
+            }
+            val accepted = audioManager.setCommunicationDevice(speaker)
+            communicationSpeakerTest = accepted
+            logEvent("COMM_DEVICE_TEST setSpeaker accepted=$accepted requested=${typeName(speaker)} mode=${audioManager.mode} input=${recorder?.routedDevice?.let { typeName(it) } ?: "null"}")
+            status.text = "Test routingu głośnika: ${if (accepted) "zażądano" else "odrzucono"} • sprawdź audio i wodospad."
+        } else {
+            audioManager.clearCommunicationDevice()
+            communicationSpeakerTest = false
+            logEvent("COMM_DEVICE_TEST cleared mode=${audioManager.mode} input=${recorder?.routedDevice?.let { typeName(it) } ?: "null"}")
+            status.text = "Przywrócono domyślny routing komunikacyjny."
+        }
+        if (running && playback) {
+            try { player?.pause(); player?.flush(); player?.release() } catch (_: Exception) {}
+            player = null
+            playbackWorker?.interrupt()
+            playbackWorker = null
+            playbackQueue.clear()
+            updatePlaybackRoute()
+        }
+        handler.postDelayed({
+            logEvent("COMM_DEVICE_TEST_AFTER input=${recorder?.routedDevice?.let { typeName(it) } ?: "null"} output=${player?.routedDevice?.let { typeName(it) } ?: "null"} SCO=$sco mode=${audioManager.mode}")
+        }, 1500)
+    }
+
     private fun updatePlaybackRoute() {
         if (!running) return
         if (!playback) {
@@ -229,7 +268,7 @@ class MainActivity : ComponentActivity() {
                 }
                 logEvent("SPEAKERPHONE_GLOBAL_ROUTE skipped=true mode=${audioManager.mode} preferredSpeaker=${speaker?.let { typeName(it) } ?: "not-found"}")
                 val min=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
-                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { (outputs.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.getOrNull(outputSpinner.selectedItemPosition))?.let { d -> selectedOutputId=d.id; val ok=it.setPreferredDevice(d); runOnUiThread { status.text="Żądane wyjście: ${typeName(d)} • preferred=${if(ok) "OK" else "odrzucone"}" } }; it.setVolume(1.0f); it.play(); logEvent("PLAYBACK_TRACK_STARTED session=$sessionId state=${it.state} playState=${it.playState} requested=${(outputs.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.getOrNull(outputSpinner.selectedItemPosition))?.let { d -> typeName(d) } ?: "none"} preferred=${it.preferredDevice?.let { d -> typeName(d) } ?: "null"}"); if(running) startPlaybackWorker(it); handler.postDelayed({ val actual=it.routedDevice; logEvent("PLAYBACK_ROUTE_CHECK session=$sessionId actual=${actual?.let { d -> typeName(d) } ?: "null"}"); runOnUiThread { status.text="Wyjście odsłuchu: ${actual?.let{dev->typeName(dev)} ?: "brak raportowanego urządzenia"}" } },700) }
+                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(if (communicationSpeakerTest) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA).setContentType(if (communicationSpeakerTest) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { (outputs.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.getOrNull(outputSpinner.selectedItemPosition))?.let { d -> selectedOutputId=d.id; val ok=it.setPreferredDevice(d); runOnUiThread { status.text="Żądane wyjście: ${typeName(d)} • preferred=${if(ok) "OK" else "odrzucone"}" } }; it.setVolume(1.0f); it.play(); logEvent("PLAYBACK_TRACK_STARTED session=$sessionId state=${it.state} playState=${it.playState} requested=${(outputs.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.getOrNull(outputSpinner.selectedItemPosition))?.let { d -> typeName(d) } ?: "none"} preferred=${it.preferredDevice?.let { d -> typeName(d) } ?: "null"}"); if(running) startPlaybackWorker(it); handler.postDelayed({ val actual=it.routedDevice; logEvent("PLAYBACK_ROUTE_CHECK session=$sessionId actual=${actual?.let { d -> typeName(d) } ?: "null"}"); runOnUiThread { status.text="Wyjście odsłuchu: ${actual?.let{dev->typeName(dev)} ?: "brak raportowanego urządzenia"}" } },700) }
             } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
         }
     }
@@ -401,6 +440,7 @@ class MainActivity : ComponentActivity() {
         recorder=null
         try{player?.pause();player?.flush();player?.stop();player?.release()}catch(_:Exception){}
         player=null; worker?.interrupt(); worker=null; playbackWorker?.interrupt(); playbackWorker=null; fftWorker?.interrupt(); fftWorker=null; playbackQueue.clear(); fftQueue.clear()
+        if (Build.VERSION.SDK_INT >= 31 && communicationSpeakerTest) { try { audioManager.clearCommunicationDevice() } catch (_: Exception) {}; communicationSpeakerTest=false }
         if(sco) {
             try{@Suppress("DEPRECATION") audioManager.isBluetoothScoOn=false; @Suppress("DEPRECATION") audioManager.stopBluetoothSco(); audioManager.mode=oldMode}catch(_:Exception){}
             sco=false
