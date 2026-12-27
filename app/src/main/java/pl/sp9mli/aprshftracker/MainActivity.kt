@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private var rate = 12000
     private var maxHz = 4000
     private var playbackGain = 20
+    private lateinit var gainLabel: TextView
     private var selectedOutputId: Int = -1
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
@@ -91,7 +92,7 @@ class MainActivity : ComponentActivity() {
             val actualIn = if (Build.VERSION.SDK_INT >= 24) rec?.routedDevice else null
             val actualOut = track?.routedDevice
             val wantedIn = inputs.getOrNull(inputSpinner.selectedItemPosition)
-            val wantedOut = outputs.getOrNull(outputSpinner.selectedItemPosition)
+            val wantedOut = outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.getOrNull(outputSpinner.selectedItemPosition)
             val inputOk = actualIn == null || wantedIn == null || actualIn.id == wantedIn.id
             val outputOk = !playback || actualOut == null || wantedOut == null || actualOut.id == wantedOut.id
             if (!inputOk) rec?.setPreferredDevice(wantedIn)
@@ -125,9 +126,25 @@ class MainActivity : ComponentActivity() {
         inputSpinner = Spinner(this); root.addView(inputSpinner)
         root.addView(label("WYJŚCIE AUDIO", 14f))
         outputSpinner = Spinner(this); root.addView(outputSpinner)
+        playbackGain = prefs.getInt("gain", 20).coerceIn(1, 40)
         monitor = CheckBox(this).apply { text = "ODSŁUCH NA GŁOŚNIKU"; isChecked = prefs.getBoolean("playback", false) }
         playback = monitor.isChecked
         root.addView(monitor)
+        gainLabel = label("WZMOCNIENIE ODSŁUCHU: ${playbackGain}×", 14f)
+        root.addView(gainLabel)
+        root.addView(SeekBar(this).apply {
+            max = 39
+            progress = playbackGain - 1
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    playbackGain = progress + 1
+                    gainLabel.text = "WZMOCNIENIE ODSŁUCHU: ${playbackGain}×"
+                    saveSettings()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        })
         monitor.setOnCheckedChangeListener { _, checked ->
             playback = checked
             saveSettings()
@@ -197,11 +214,23 @@ class MainActivity : ComponentActivity() {
     private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", playback).putInt("gain", playbackGain).apply() }
     private fun updatePlaybackRoute() {
         if (!running) return
-        if (!playback) { try { player?.pause(); player?.flush(); player?.release() } catch (_:Exception) {}; player=null; playbackWorker?.interrupt(); playbackWorker=null; playbackQueue.clear(); return }
+        if (!playback) {
+            try { player?.pause(); player?.flush(); player?.release() } catch (_:Exception) {}
+            player=null; playbackWorker?.interrupt(); playbackWorker=null; playbackQueue.clear()
+            @Suppress("DEPRECATION") audioManager.isSpeakerphoneOn = false
+            return
+        }
         if (player==null) {
             try {
+                val speaker = outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                if (speaker != null) {
+                    val speakerIndex = outputs.indexOfFirst { it.id == speaker.id }
+                    if (speakerIndex >= 0 && outputSpinner.selectedItemPosition != speakerIndex) outputSpinner.setSelection(speakerIndex)
+                }
+                @Suppress("DEPRECATION") audioManager.isSpeakerphoneOn = true
+                logEvent("SPEAKERPHONE_REQUEST enabled=true mode=${audioManager.mode} speaker=${speaker?.let { typeName(it) } ?: "not-found"}")
                 val min=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
-                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> selectedOutputId=d.id; val ok=it.setPreferredDevice(d); runOnUiThread { status.text="Żądane wyjście: ${typeName(d)} • preferred=${if(ok) "OK" else "odrzucone"}" } }; it.setVolume(1.0f); it.play(); logEvent("PLAYBACK_TRACK_STARTED session=$sessionId state=${it.state} playState=${it.playState} requested=${outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> typeName(d) } ?: "none"} preferred=${it.preferredDevice?.let { d -> typeName(d) } ?: "null"}"); if(running) startPlaybackWorker(it); handler.postDelayed({ val actual=it.routedDevice; logEvent("PLAYBACK_ROUTE_CHECK session=$sessionId actual=${actual?.let { d -> typeName(d) } ?: "null"}"); runOnUiThread { status.text="Wyjście odsłuchu: ${actual?.let{dev->typeName(dev)} ?: "brak raportowanego urządzenia"}" } },700) }
+                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { (outputs.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.getOrNull(outputSpinner.selectedItemPosition))?.let { d -> selectedOutputId=d.id; val ok=it.setPreferredDevice(d); runOnUiThread { status.text="Żądane wyjście: ${typeName(d)} • preferred=${if(ok) "OK" else "odrzucone"}" } }; it.setVolume(1.0f); it.play(); logEvent("PLAYBACK_TRACK_STARTED session=$sessionId state=${it.state} playState=${it.playState} requested=${(outputs.firstOrNull { d -> d.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: outputs.getOrNull(outputSpinner.selectedItemPosition))?.let { d -> typeName(d) } ?: "none"} preferred=${it.preferredDevice?.let { d -> typeName(d) } ?: "null"}"); if(running) startPlaybackWorker(it); handler.postDelayed({ val actual=it.routedDevice; logEvent("PLAYBACK_ROUTE_CHECK session=$sessionId actual=${actual?.let { d -> typeName(d) } ?: "null"}"); runOnUiThread { status.text="Wyjście odsłuchu: ${actual?.let{dev->typeName(dev)} ?: "brak raportowanego urządzenia"}" } },700) }
             } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
         }
     }
