@@ -285,7 +285,8 @@ class MainActivity : ComponentActivity() {
             status.text="RECORDING • ${typeName(input)} • $rate Hz • szczegółowa diagnostyka aktywna"
             playbackQueue.clear(); fftQueue.clear()
             if(fftWorker?.isAlive != true) fftWorker=Thread { fftLoop() }.apply { name="FX4CR-FFT"; start() }
-            worker=Thread { captureLoop(session,rec) }.apply { name="FX4CR-Capture"; start() }\n            if (playback) updatePlaybackRoute()
+            worker=Thread { captureLoop(session,rec) }.apply { name="FX4CR-Capture"; start() }
+            if (playback) updatePlaybackRoute()
             diagnosticActive=true; handler.removeCallbacks(diagnostic); handler.post(diagnostic)
         } catch(e:Exception) {
             logEvent("RECORDER_START_EXCEPTION session=$session ${e.javaClass.simpleName}: ${e.message}")
