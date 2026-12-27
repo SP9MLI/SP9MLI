@@ -252,7 +252,7 @@ class MainActivity : ComponentActivity() {
         var silenceWarningShown=false
         val activeRecorder=recorder ?: return
         while(running) {
-            val n=try { activeRecorder.read(chunk,0,chunk.size,AudioRecord.READ_BLOCKING) }
+            val n=try { activeRecorder.read(chunk,0,chunk.size,AudioRecord.READ_NON_BLOCKING) }
                 catch(e:Exception) { if(running) logEvent("EXCEPTION AudioRecord.read " + e.javaClass.simpleName + ": " + e.message); -1 }
             if(n>0) {
                 lastDataAt=android.os.SystemClock.elapsedRealtime(); silenceWarningShown=false; total+=n
@@ -274,6 +274,7 @@ class MainActivity : ComponentActivity() {
                     logEvent("WATCHDOG no samples for " + stalledFor + "ms recorder=" + activeRecorder.state + "/" + activeRecorder.recordingState + " SCO=" + sco)
                     runOnUiThread { status.text="BRAK PRÓBEK od 3 s • AudioRecord=" + activeRecorder.recordingState + " • SCO=" + if(sco) "włączone" else "wyłączone"; levels.text="Próbki: $total • wejście chwilowo nie dostarcza danych" }
                 }
+                try { Thread.sleep(5) } catch(_:InterruptedException) { break }
             }
         }
         logEvent("CAPTURE_THREAD_EXIT running=" + running)
