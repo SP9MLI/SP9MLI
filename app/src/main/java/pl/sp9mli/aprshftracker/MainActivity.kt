@@ -351,7 +351,8 @@ class MainActivity : ComponentActivity() {
                     val amplified=ShortArray(samples.size)
                     for(i in samples.indices) amplified[i]=(samples[i].toInt()*playbackGain).coerceIn(Short.MIN_VALUE.toInt(),Short.MAX_VALUE.toInt()).toShort()
                     val written=track.write(amplified,0,amplified.size,AudioTrack.WRITE_BLOCKING)
-                    if(written<0) logEvent("ERROR AudioTrack.write=" + written)\n                    else if(written>0 && playbackQueue.isEmpty()) logEvent("PLAYBACK_WRITE session=$sessionId samples=$written trackState=${track.state}/${track.playState} route=${track.routedDevice?.let { d -> typeName(d) } ?: "null"}")
+                    if(written<0) logEvent("ERROR AudioTrack.write=" + written)
+                    else if(written>0 && playbackQueue.isEmpty()) logEvent("PLAYBACK_WRITE session=$sessionId samples=$written trackState=${track.state}/${track.playState} route=${track.routedDevice?.let { d -> typeName(d) } ?: "null"}")
                 } catch(_:InterruptedException) { break }
                 catch(e:Exception) { if(running) logEvent("PLAYBACK_ERROR " + e.javaClass.simpleName + ": " + e.message) }
             }
