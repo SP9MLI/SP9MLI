@@ -121,7 +121,7 @@ class MainActivity : ComponentActivity() {
         fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setPadding(0,8,0,6) }
         fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text=s; setOnClickListener { action() } }) }
         root.addView(label("SP9MLI  •  FX-4CR AUDIO LAB", 23f))
-        root.addView(label("Audio capture 16 kHz PCM16  |  FFT waterfall  |  CAT: w przygotowaniu", 13f))
+        root.addView(label("Audio capture 16 kHz PCM16  |  FFT waterfall  |  odsłuch tymczasowo wyłączony", 13f))
         root.addView(label("WEJŚCIE AUDIO", 14f))
         inputSpinner = Spinner(this); root.addView(inputSpinner)
         root.addView(label("WYJŚCIE AUDIO — ODSŁUCH", 14f))
@@ -216,7 +216,7 @@ class MainActivity : ComponentActivity() {
         sessionId = session
         saveSettings()
         val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run { status.text="Nie znaleziono wejścia audio."; return }
-        val output=outputs.getOrNull(outputSpinner.selectedItemPosition)
+        val output:AudioDeviceInfo?=null
         totalSamples=0L; lastReadCompletedAt=0L; readInProgressSince=0L
         logEvent("START session=$session input=" + typeName(input) + " output=" + (output?.let { typeName(it) } ?: "none") + " playback=" + playback)
         try {
@@ -289,7 +289,7 @@ class MainActivity : ComponentActivity() {
             if(rec.recordingState!=AudioRecord.RECORDSTATE_RECORDING) error("AudioRecord nie rozpoczął nagrywania")
             if(session != sessionId) { try { rec.stop() } catch(_:Exception) {}; rec.release(); return }
             running=true
-            if(playback) updatePlaybackRoute()
+            // Playback intentionally disabled in 0.4.1: isolate Bluetooth capture and waterfall.
             waterfall.sampleRate=rate
             routeWatchActive=true; handler.removeCallbacks(routeWatch); handler.post(routeWatch)
             logEvent("CAPTURE_STARTED session=$session rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "null"} mode=${audioManager.mode}")
@@ -297,7 +297,6 @@ class MainActivity : ComponentActivity() {
             playbackQueue.clear(); fftQueue.clear()
             if(fftWorker?.isAlive != true) fftWorker=Thread { fftLoop() }.apply { name="FX4CR-FFT"; start() }
             worker=Thread { captureLoop(session,rec) }.apply { name="FX4CR-Capture"; start() }
-            if(playback && player != null) startPlaybackWorker(player!!)
             diagnosticActive=true; handler.removeCallbacks(diagnostic); handler.post(diagnostic)
         } catch(e:Exception) {
             logEvent("RECORDER_START_EXCEPTION session=$session ${e.javaClass.simpleName}: ${e.message}")
