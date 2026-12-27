@@ -39,6 +39,8 @@ class MainActivity : ComponentActivity() {
     private var fftWorker: Thread? = null
     @Volatile private var running = false
     @Volatile private var playback = false
+    @Volatile private var recoveryPending = false
+    private var recoveryAttempts = 0
     private val playbackQueue = ArrayBlockingQueue<ShortArray>(12)
     private val fftQueue = ArrayBlockingQueue<ShortArray>(12)
     private var sco = false
@@ -197,6 +199,8 @@ class MainActivity : ComponentActivity() {
         saveSettings()
         val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run { status.text="Nie znaleziono wejścia audio."; return }
         val output=outputs.getOrNull(outputSpinner.selectedItemPosition)
+        recoveryAttempts=0
+        recoveryPending=false
         logEvent("START requested input=" + typeName(input) + " output=" + (output?.let { typeName(it) } ?: "none") + " playback=" + playback)
         try {
             if(input.type==AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
@@ -210,7 +214,7 @@ class MainActivity : ComponentActivity() {
             } else createRecorder(input,output)
         } catch(e:Exception) { status.text="Błąd audio: ${e.message}"; stopCapture() }
     }
-    private fun createRecorder(input:AudioDeviceInfo, output:AudioDeviceInfo?) {
+    private fun createRecorder(input:AudioDeviceInfo, output:AudioDeviceInfo?, fromRecovery:Boolean = false) {
         if(isFinishing) return
         var rec:AudioRecord?=null
         for(r in intArrayOf(48000,44100,16000,8000)) {
@@ -223,13 +227,24 @@ class MainActivity : ComponentActivity() {
                 if(candidate.state==AudioRecord.STATE_INITIALIZED) { candidate.setPreferredDevice(input); rec=candidate; rate=r; break } else candidate.release()
             } catch(_:Exception) {}
         }
-        if(rec==null) { status.text="Nie udało się utworzyć AudioRecord."; stopCapture(); return }
+        if(rec==null) {
+            logEvent("RECOVERY_CREATE_FAILED rateCandidates=48000,44100,16000,8000")
+            if(fromRecovery && running) {
+                recoveryPending=false
+                runOnUiThread { status.text="Odzyskiwanie audio: ponowna próba za 1 s…" }
+                handler.postDelayed({ if(running && !recoveryPending) recoverRecorder("retry after create failure") },1000)
+            } else { status.text="Nie udało się utworzyć AudioRecord."; stopCapture() }
+            return
+        }
         try {
             recorder=rec
             logEvent("RECORDER created rate=$rate state=${rec.state}")
             rec.startRecording()
             if(rec.recordingState!=AudioRecord.RECORDSTATE_RECORDING) error("AudioRecord nie rozpoczął nagrywania")
-            running=true; if(playback) updatePlaybackRoute(); waterfall.sampleRate=rate
+            running=true
+            recoveryPending=false
+            if(playback) updatePlaybackRoute()
+            waterfall.sampleRate=rate
             routeWatchActive=true; handler.removeCallbacks(routeWatch); handler.post(routeWatch)
             logEvent("CAPTURE_STARTED rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "null"}")
             status.text="RECORDING • ${typeName(input)} • $rate Hz • nadzór routingu aktywny"
@@ -248,13 +263,12 @@ class MainActivity : ComponentActivity() {
         val chunk=ShortArray(1024)
         var total=0L
         var lastDataAt=android.os.SystemClock.elapsedRealtime()
-        var silenceWarningShown=false
         val activeRecorder=recorder ?: return
         while(running) {
             val n=try { activeRecorder.read(chunk,0,chunk.size,AudioRecord.READ_NON_BLOCKING) }
                 catch(e:Exception) { if(running) logEvent("EXCEPTION AudioRecord.read " + e.javaClass.simpleName + ": " + e.message); -1 }
             if(n>0) {
-                lastDataAt=android.os.SystemClock.elapsedRealtime(); silenceWarningShown=false; total+=n
+                lastDataAt=android.os.SystemClock.elapsedRealtime(); total+=n
                 var sum=0.0; var peak=0
                 for(i in 0 until n) { val v=chunk[i].toInt(); sum+=v.toDouble()*v; peak=max(peak,abs(v)) }
                 val rms=sqrt(sum/n).toInt()
@@ -264,20 +278,54 @@ class MainActivity : ComponentActivity() {
                 if(total == n.toLong() || total % 16384L < n) logEvent("CAPTURE samples=" + total + " read=" + n + " rate=" + rate + " recorder=" + activeRecorder.state + "/" + activeRecorder.recordingState + " input=" + (activeRecorder.routedDevice?.let { typeName(it) } ?: "null"))
                 runOnUiThread { levels.text="Próbki: $total  RMS: $rms  PEAK: $peak  ${"%.1f".format(java.util.Locale.US,db)} dBFS" }
             } else if(n<0) {
-                if(running) logEvent("ERROR AudioRecord.read=" + n + " state=" + activeRecorder.state + " recordingState=" + activeRecorder.recordingState)
+                if(running) {
+                    logEvent("ERROR AudioRecord.read=" + n + " state=" + activeRecorder.state + " recordingState=" + activeRecorder.recordingState)
+                    requestRecorderRecovery("read error $n")
+                }
                 break
             } else {
                 val stalledFor=android.os.SystemClock.elapsedRealtime()-lastDataAt
-                if(stalledFor>3000 && !silenceWarningShown) {
-                    silenceWarningShown=true
-                    logEvent("WATCHDOG no samples for " + stalledFor + "ms recorder=" + activeRecorder.state + "/" + activeRecorder.recordingState + " SCO=" + sco)
-                    runOnUiThread { status.text="BRAK PRÓBEK od 3 s • AudioRecord=" + activeRecorder.recordingState + " • SCO=" + if(sco) "włączone" else "wyłączone"; levels.text="Próbki: $total • wejście chwilowo nie dostarcza danych" }
+                if(stalledFor>=100) {
+                    logEvent("WATCHDOG no samples for " + stalledFor + "ms (threshold=100ms) recorder=" + activeRecorder.state + "/" + activeRecorder.recordingState + " SCO=" + sco)
+                    requestRecorderRecovery("no samples for ${stalledFor}ms")
+                    break
                 }
                 try { Thread.sleep(5) } catch(_:InterruptedException) { break }
             }
         }
         logEvent("CAPTURE_THREAD_EXIT running=" + running)
         if(running) runOnUiThread { status.text="Wątek przechwytywania zakończył pracę." }
+    }
+
+    private fun requestRecorderRecovery(reason:String) {
+        if(!running || recoveryPending) return
+        recoveryPending=true
+        handler.post { recoverRecorder(reason) }
+    }
+
+    private fun recoverRecorder(reason:String) {
+        if(!running) { recoveryPending=false; return }
+        if(worker?.isAlive == true) {
+            handler.postDelayed({ recoverRecorder(reason) },50)
+            return
+        }
+        val input=inputs.getOrNull(inputSpinner.selectedItemPosition)
+        val output=outputs.getOrNull(outputSpinner.selectedItemPosition)
+        if(input==null) {
+            logEvent("RECOVERY_ABORT no selected input")
+            recoveryPending=false
+            return
+        }
+        recoveryAttempts++
+        logEvent("RECOVERY attempt=$recoveryAttempts reason=$reason SCO=$sco")
+        runOnUiThread { status.text="Odzyskiwanie audio • próba $recoveryAttempts…" }
+        try { recorder?.stop() } catch(_:Exception) {}
+        try { recorder?.release() } catch(_:Exception) {}
+        recorder=null
+        playbackQueue.clear()
+        fftQueue.clear()
+        worker=null
+        createRecorder(input,output,fromRecovery=true)
     }
 
     private fun fftLoop() {
@@ -308,6 +356,7 @@ class MainActivity : ComponentActivity() {
     private fun stopCapture() {
         logEvent("STOP requested running=$running SCO=$sco")
         running=false
+        recoveryPending=false
         routeWatchActive=false; handler.removeCallbacks(routeWatch)
         try{recorder?.stop()}catch(_:Exception){}
         try{recorder?.release()}catch(_:Exception){}
