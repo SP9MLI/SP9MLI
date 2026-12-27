@@ -323,7 +323,7 @@ class MainActivity : ComponentActivity() {
             val readEnd=android.os.SystemClock.elapsedRealtime()
             readInProgressSince=0L; lastReadCompletedAt=readEnd; readNumber++
             val duration=readEnd-readStart
-            if(duration>250 || n<=0 || readNumber==1 || readNumber%50L==0L)
+            if(duration>250 || n<=0 || readNumber==1L || readNumber%50L==0L)
                 logEvent("READ_RESULT session=$session seq=$readNumber n=$n durationMs=$duration totalBefore=$total state=${activeRecorder.state}/${activeRecorder.recordingState} route=${activeRecorder.routedDevice?.let { typeName(it) } ?: "null"}")
             if(n>0) {
                 total+=n; totalSamples=total
