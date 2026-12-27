@@ -58,7 +58,6 @@ class MainActivity : ComponentActivity() {
     @Volatile private var lastReadCompletedAt = 0L
     @Volatile private var readInProgressSince = 0L
     private var pendingRecorderStart: Runnable? = null
-    private var pendingSpeakerRoute: Runnable? = null
     private var diagnosticActive = false
     private val diagnostic = object : Runnable {
         override fun run() {
@@ -124,23 +123,11 @@ class MainActivity : ComponentActivity() {
         root.addView(label("Audio capture 16 kHz PCM16  |  FFT waterfall  |  odsłuch tymczasowo wyłączony", 13f))
         root.addView(label("WEJŚCIE AUDIO", 14f))
         inputSpinner = Spinner(this); root.addView(inputSpinner)
-        root.addView(label("WYJŚCIE AUDIO — ODSŁUCH", 14f))
-        outputSpinner = Spinner(this); root.addView(outputSpinner)
+        outputSpinner = Spinner(this)
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
         button("ZAPISZ USTAWIENIA") { saveSettings(); Toast.makeText(this, "Ustawienia zapisane", Toast.LENGTH_SHORT).show() }
-        root.addView(label("WZMOCNIENIE ODSŁUCHU", 14f))
-        playbackGain=prefs.getInt("gain",20).coerceIn(1,40)
-        val gainLabel = label("Wzmocnienie: ${playbackGain}×", 13f)
-        root.addView(gainLabel)
-        val gainBar = SeekBar(this).apply { max=40; progress=prefs.getInt("gain",20).coerceIn(1,40)-1; setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener { override fun onProgressChanged(seekBar:SeekBar?, progress:Int, fromUser:Boolean) { playbackGain=progress+1; gainLabel.text="Wzmocnienie: ${playbackGain}×" }; override fun onStartTrackingTouch(seekBar:SeekBar?) {}; override fun onStopTrackingTouch(seekBar:SeekBar?) {} }) }
-        root.addView(gainBar)
-        monitor = CheckBox(this).apply {
-            text = "Odsłuchuj przechwycone audio"
-            isChecked = prefs.getBoolean("playback", false)
-            playback = isChecked
-            setOnCheckedChangeListener { _, checked -> playback = checked; updatePlaybackRoute() }
-        }
-        root.addView(monitor)
+        playback = false
+        monitor = CheckBox(this).apply { isChecked = false }
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
         root.addView(status); root.addView(levels)
@@ -199,7 +186,7 @@ class MainActivity : ComponentActivity() {
             status.text="Wykryto ${inputs.size} wejść i ${outputs.size} wyjść audio."
         }
     }
-    private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", monitor.isChecked).putInt("gain", playbackGain).apply() }
+    private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", false).putInt("gain", playbackGain).apply() }
     private fun updatePlaybackRoute() {
         if (!running) return
         if (!playback) { try { player?.pause(); player?.flush(); player?.release() } catch (_:Exception) {}; player=null; return }
@@ -228,20 +215,14 @@ class MainActivity : ComponentActivity() {
                 sco=true
                 logEvent("SCO_START_REQUEST session=$session mode=${audioManager.mode} scoOn=${audioManager.isBluetoothScoOn}")
                 status.text="Uruchamianie Bluetooth SCO/HFP – oczekiwanie na audio…"
-                val speakerTask = Runnable {
-                    if (session != sessionId) { logEvent("STALE_SPEAKER_CALLBACK ignored session=$session current=$sessionId"); return@Runnable }
-                    try { @Suppress("DEPRECATION") audioManager.isSpeakerphoneOn=true
-                        logEvent("SPEAKER_ROUTE_REQUEST session=$session speakerphone=${audioManager.isSpeakerphoneOn}")
-                    } catch(e:Exception) { logEvent("SPEAKER_ROUTE_ERROR session=$session ${e.javaClass.simpleName}: ${e.message}") }
-                }
                 val recorderTask = Runnable {
                     if (session != sessionId) { logEvent("STALE_RECORDER_CALLBACK ignored session=$session current=$sessionId"); return@Runnable }
                     pendingRecorderStart=null
                     logEvent("RECORDER_CALLBACK_FIRE session=$session")
                     createRecorder(input,output,session)
                 }
-                pendingSpeakerRoute=speakerTask; pendingRecorderStart=recorderTask
-                handler.postDelayed(speakerTask,1400); handler.postDelayed(recorderTask,1200)
+                pendingRecorderStart=recorderTask
+                handler.postDelayed(recorderTask,1200)
             } else createRecorder(input,output,session)
         } catch(e:Exception) {
             logEvent("START_EXCEPTION session=$session ${e.javaClass.simpleName}: ${e.message}")
@@ -374,8 +355,7 @@ class MainActivity : ComponentActivity() {
         logEvent("STOP requested session=$stoppingSession nextSession=$sessionId running=$running SCO=$sco thread=" + Thread.currentThread().name)
         diagnosticActive=false; handler.removeCallbacks(diagnostic)
         pendingRecorderStart?.let { handler.removeCallbacks(it) }
-        pendingSpeakerRoute?.let { handler.removeCallbacks(it) }
-        pendingRecorderStart=null; pendingSpeakerRoute=null
+        pendingRecorderStart=null
         running=false
         routeWatchActive=false; handler.removeCallbacks(routeWatch)
         try{recorder?.stop()}catch(_:Exception){}
@@ -384,7 +364,7 @@ class MainActivity : ComponentActivity() {
         try{player?.pause();player?.flush();player?.stop();player?.release()}catch(_:Exception){}
         player=null; worker?.interrupt(); worker=null; playbackWorker?.interrupt(); playbackWorker=null; fftWorker?.interrupt(); fftWorker=null; playbackQueue.clear(); fftQueue.clear()
         if(sco) {
-            try{@Suppress("DEPRECATION") audioManager.isSpeakerphoneOn=false; @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=false; @Suppress("DEPRECATION") audioManager.stopBluetoothSco(); audioManager.mode=oldMode}catch(_:Exception){}
+            try{@Suppress("DEPRECATION") audioManager.isBluetoothScoOn=false; @Suppress("DEPRECATION") audioManager.stopBluetoothSco(); audioManager.mode=oldMode}catch(_:Exception){}
             sco=false
         }
         logEvent("STOP completed stoppedSession=$stoppingSession currentSession=$sessionId")
