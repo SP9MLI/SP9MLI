@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private var rate = 12000
     private var maxHz = 4000
     private var playbackGain = 20
+    private lateinit var gainLabel: TextView
     private var selectedOutputId: Int = -1
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
@@ -125,9 +126,25 @@ class MainActivity : ComponentActivity() {
         inputSpinner = Spinner(this); root.addView(inputSpinner)
         root.addView(label("WYJŚCIE AUDIO", 14f))
         outputSpinner = Spinner(this); root.addView(outputSpinner)
-        monitor = CheckBox(this).apply { text = "ODSŁUCH NA GŁOŚNIKU"; isChecked = prefs.getBoolean("playback", false) }
+        playbackGain = prefs.getInt("gain", 20).coerceIn(1, 100)
+        monitor = CheckBox(this).apply { text = "ODSŁUCH AUDIO"; isChecked = prefs.getBoolean("playback", false) }
         playback = monitor.isChecked
         root.addView(monitor)
+        gainLabel = label("WZMOCNIENIE ODSŁUCHU: ${playbackGain}× / 100×", 14f)
+        root.addView(gainLabel)
+        root.addView(SeekBar(this).apply {
+            max = 99
+            progress = playbackGain - 1
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    playbackGain = progress + 1
+                    gainLabel.text = "WZMOCNIENIE ODSŁUCHU: ${playbackGain}× / 100×"
+                    prefs.edit().putInt("gain", playbackGain).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        })
         monitor.setOnCheckedChangeListener { _, checked ->
             playback = checked
             saveSettings()
