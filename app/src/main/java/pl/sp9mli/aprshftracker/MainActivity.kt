@@ -34,7 +34,6 @@ class MainActivity : ComponentActivity() {
     private var outputs: List<AudioDeviceInfo> = emptyList()
     private var recorder: AudioRecord? = null
     private var player: AudioTrack? = null
-    private var running = false
     private var worker: Thread? = null
     private var playbackWorker: Thread? = null
     private var fftWorker: Thread? = null
