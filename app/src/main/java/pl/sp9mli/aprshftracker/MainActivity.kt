@@ -53,6 +53,24 @@ class MainActivity : ComponentActivity() {
     private val logFile by lazy { File(filesDir, "fx4cr_audio_lab.log") }
     private val logLock = Any()
     private var lastSampleLogAt = 0L
+    @Volatile private var sessionId = 0L
+    @Volatile private var totalSamples = 0L
+    @Volatile private var lastReadCompletedAt = 0L
+    @Volatile private var readInProgressSince = 0L
+    private var pendingRecorderStart: Runnable? = null
+    private var pendingSpeakerRoute: Runnable? = null
+    private var diagnosticActive = false
+    private val diagnostic = object : Runnable {
+        override fun run() {
+            if (!diagnosticActive) return
+            val rec = recorder
+            val now = android.os.SystemClock.elapsedRealtime()
+            val age = if (lastReadCompletedAt == 0L) -1L else now - lastReadCompletedAt
+            val blocked = if (readInProgressSince == 0L) 0L else now - readInProgressSince
+            logEvent("DIAG session=$sessionId running=$running samples=$totalSamples readAgeMs=$age readBlockedMs=$blocked recorder=${rec?.state}/${rec?.recordingState} input=${rec?.routedDevice?.let { typeName(it) } ?: "null"} SCO=$sco captureThread=${worker?.state} fftThread=${fftWorker?.state} playbackThread=${playbackWorker?.state} fftQ=${fftQueue.size} playbackQ=${playbackQueue.size}")
+            handler.postDelayed(this, 1000)
+        }
+    }
     private val exportLog = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) try {
             contentResolver.openOutputStream(uri)?.use { out -> logFile.inputStream().use { it.copyTo(out) } }
@@ -103,7 +121,7 @@ class MainActivity : ComponentActivity() {
         fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setPadding(0,8,0,6) }
         fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text=s; setOnClickListener { action() } }) }
         root.addView(label("SP9MLI  •  FX-4CR AUDIO LAB", 23f))
-        root.addView(label("Audio capture 12 kHz PCM_FLOAT  |  FFT waterfall  |  CAT: w przygotowaniu", 13f))
+        root.addView(label("Audio capture 16 kHz PCM16  |  FFT waterfall  |  CAT: w przygotowaniu", 13f))
         root.addView(label("WEJŚCIE AUDIO", 14f))
         inputSpinner = Spinner(this); root.addView(inputSpinner)
         root.addView(label("WYJŚCIE AUDIO — ODSŁUCH", 14f))
@@ -194,31 +212,54 @@ class MainActivity : ComponentActivity() {
     }
     private fun startCapture() {
         stopCapture()
+        val session = sessionId + 1
+        sessionId = session
         saveSettings()
         val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run { status.text="Nie znaleziono wejścia audio."; return }
         val output=outputs.getOrNull(outputSpinner.selectedItemPosition)
-        logEvent("START requested input=" + typeName(input) + " output=" + (output?.let { typeName(it) } ?: "none") + " playback=" + playback)
+        totalSamples=0L; lastReadCompletedAt=0L; readInProgressSince=0L
+        logEvent("START session=$session input=" + typeName(input) + " output=" + (output?.let { typeName(it) } ?: "none") + " playback=" + playback)
         try {
             if(input.type==AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-                oldMode=audioManager.mode; audioManager.mode=AudioManager.MODE_IN_COMMUNICATION
+                oldMode=audioManager.mode
+                audioManager.mode=AudioManager.MODE_IN_COMMUNICATION
                 @Suppress("DEPRECATION") audioManager.startBluetoothSco()
                 @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=true
                 sco=true
-                status.text="Uruchamianie Bluetooth SCO/HFP – tylko wejście audio…"
-                handler.postDelayed({ if (running || recorder==null) { try { @Suppress("DEPRECATION") audioManager.isSpeakerphoneOn=true } catch(_:Exception) {} } }, 1400)
-                handler.postDelayed({ createRecorder(input,output) },1200)
-            } else createRecorder(input,output)
-        } catch(e:Exception) { status.text="Błąd audio: ${e.message}"; stopCapture() }
+                logEvent("SCO_START_REQUEST session=$session mode=${audioManager.mode} scoOn=${audioManager.isBluetoothScoOn}")
+                status.text="Uruchamianie Bluetooth SCO/HFP – oczekiwanie na audio…"
+                val speakerTask = Runnable {
+                    if (session != sessionId) { logEvent("STALE_SPEAKER_CALLBACK ignored session=$session current=$sessionId"); return@Runnable }
+                    try { @Suppress("DEPRECATION") audioManager.isSpeakerphoneOn=true
+                        logEvent("SPEAKER_ROUTE_REQUEST session=$session speakerphone=${audioManager.isSpeakerphoneOn}")
+                    } catch(e:Exception) { logEvent("SPEAKER_ROUTE_ERROR session=$session ${e.javaClass.simpleName}: ${e.message}") }
+                }
+                val recorderTask = Runnable {
+                    if (session != sessionId) { logEvent("STALE_RECORDER_CALLBACK ignored session=$session current=$sessionId"); return@Runnable }
+                    pendingRecorderStart=null
+                    logEvent("RECORDER_CALLBACK_FIRE session=$session")
+                    createRecorder(input,output,session)
+                }
+                pendingSpeakerRoute=speakerTask; pendingRecorderStart=recorderTask
+                handler.postDelayed(speakerTask,1400); handler.postDelayed(recorderTask,1200)
+            } else createRecorder(input,output,session)
+        } catch(e:Exception) {
+            logEvent("START_EXCEPTION session=$session ${e.javaClass.simpleName}: ${e.message}")
+            status.text="Błąd audio: ${e.message}"
+            if(session==sessionId) stopCapture()
+        }
     }
-    private fun createRecorder(input:AudioDeviceInfo, output:AudioDeviceInfo?) {
-        if(isFinishing) return
-        val r=12000
-        val encoding=AudioFormat.ENCODING_PCM_FLOAT
+
+    private fun createRecorder(input:AudioDeviceInfo, output:AudioDeviceInfo?, session:Long) {
+        if(session != sessionId || isFinishing) { logEvent("CREATE_RECORDER_ABORT stale session=$session current=$sessionId"); return }
+        val r=16000
+        val encoding=AudioFormat.ENCODING_PCM_16BIT
         val min=AudioRecord.getMinBufferSize(r,AudioFormat.CHANNEL_IN_MONO,encoding)
+        logEvent("RECORDER_CONFIG session=$session rate=$r encoding=PCM16 minBuffer=$min")
         if(min<=0) {
-            logEvent("RECORDER_CREATE_FAILED minBufferSize=$min rate=$r PCM_FLOAT")
-            status.text="Android nie obsługuje konfiguracji 12 kHz PCM_FLOAT (kod $min)."
-            stopCapture()
+            logEvent("RECORDER_CREATE_FAILED session=$session minBufferSize=$min")
+            status.text="Android nie obsługuje konfiguracji 16 kHz PCM16 (kod $min)."
+            if(session==sessionId) stopCapture()
             return
         }
         val rec=try {
@@ -226,75 +267,82 @@ class MainActivity : ComponentActivity() {
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(r).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(encoding).build())
                 .setBufferSizeInBytes(max(min*2,r*2)).build()
         } catch(e:Exception) {
-            logEvent("RECORDER_CREATE_FAILED " + e.javaClass.simpleName + ": " + e.message)
+            logEvent("RECORDER_CREATE_FAILED session=$session ${e.javaClass.simpleName}: ${e.message}")
             status.text="Błąd tworzenia AudioRecord: " + e.message
-            stopCapture()
+            if(session==sessionId) stopCapture()
             return
         }
         if(rec.state!=AudioRecord.STATE_INITIALIZED) {
-            logEvent("RECORDER_CREATE_FAILED state=" + rec.state + " rate=" + r + " PCM_FLOAT")
-            rec.release()
-            status.text="AudioRecord nie został zainicjalizowany."
-            stopCapture()
+            logEvent("RECORDER_CREATE_FAILED session=$session state=${rec.state} rate=$r PCM16")
+            rec.release(); status.text="AudioRecord nie został zainicjalizowany."
+            if(session==sessionId) stopCapture()
             return
         }
-        rec.setPreferredDevice(input)
+        val preferred=rec.setPreferredDevice(input)
+        logEvent("RECORDER_PREFERRED_DEVICE session=$session requested=${typeName(input)} accepted=$preferred")
         rate=r
         try {
+            if(session != sessionId) { rec.release(); logEvent("RECORDER_RELEASE stale-before-start session=$session"); return }
             recorder=rec
-            logEvent("RECORDER created rate=$rate state=${rec.state}")
+            logEvent("RECORDER_CREATED session=$session rate=$rate state=${rec.state} bufferBytes=${max(min*2,r*2)}")
             rec.startRecording()
             if(rec.recordingState!=AudioRecord.RECORDSTATE_RECORDING) error("AudioRecord nie rozpoczął nagrywania")
+            if(session != sessionId) { try { rec.stop() } catch(_:Exception) {}; rec.release(); return }
             running=true
             if(playback) updatePlaybackRoute()
             waterfall.sampleRate=rate
             routeWatchActive=true; handler.removeCallbacks(routeWatch); handler.post(routeWatch)
-            logEvent("CAPTURE_STARTED rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "null"}")
-            status.text="RECORDING • ${typeName(input)} • $rate Hz • nadzór routingu aktywny"
+            logEvent("CAPTURE_STARTED session=$session rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "null"} mode=${audioManager.mode}")
+            status.text="RECORDING • ${typeName(input)} • $rate Hz • szczegółowa diagnostyka aktywna"
             playbackQueue.clear(); fftQueue.clear()
             if(fftWorker?.isAlive != true) fftWorker=Thread { fftLoop() }.apply { name="FX4CR-FFT"; start() }
-        worker=Thread { captureLoop() }.apply { name="FX4CR-Capture"; start() }
-        if(playback && player != null) startPlaybackWorker(player!!)
-        } catch(e:Exception) { status.text="Błąd startu: ${e.message}"; stopCapture() }
+            worker=Thread { captureLoop(session,rec) }.apply { name="FX4CR-Capture"; start() }
+            if(playback && player != null) startPlaybackWorker(player!!)
+            diagnosticActive=true; handler.removeCallbacks(diagnostic); handler.post(diagnostic)
+        } catch(e:Exception) {
+            logEvent("RECORDER_START_EXCEPTION session=$session ${e.javaClass.simpleName}: ${e.message}")
+            status.text="Błąd startu: ${e.message}"
+            if(session==sessionId) stopCapture()
+        }
     }
+
     private fun offerLatest(queue: ArrayBlockingQueue<ShortArray>, data: ShortArray) {
         val copy = data.copyOf()
         if (!queue.offer(copy)) { queue.poll(); queue.offer(copy) }
     }
 
-    private fun captureLoop() {
-        // Continuous 12 kHz PCM_FLOAT capture, following FT8TW recorder architecture.
-        val floatChunk=FloatArray(1024)
+    private fun captureLoop(session:Long, activeRecorder:AudioRecord) {
+        val chunk=ShortArray(1024)
         var total=0L
-        val activeRecorder=recorder ?: return
-        while(running) {
-            val n=try { activeRecorder.read(floatChunk,0,floatChunk.size,AudioRecord.READ_BLOCKING) }
-                catch(e:Exception) { if(running) logEvent("EXCEPTION AudioRecord.read " + e.javaClass.simpleName + ": " + e.message); -1 }
+        var readNumber=0L
+        while(running && session==sessionId) {
+            val readStart=android.os.SystemClock.elapsedRealtime()
+            readInProgressSince=readStart
+            val n=try { activeRecorder.read(chunk,0,chunk.size,AudioRecord.READ_BLOCKING) }
+                catch(e:Exception) { if(running && session==sessionId) logEvent("READ_EXCEPTION session=$session ${e.javaClass.simpleName}: ${e.message}"); -1 }
+            val readEnd=android.os.SystemClock.elapsedRealtime()
+            readInProgressSince=0L; lastReadCompletedAt=readEnd; readNumber++
+            val duration=readEnd-readStart
+            if(duration>250 || n<=0 || readNumber==1 || readNumber%50L==0L)
+                logEvent("READ_RESULT session=$session seq=$readNumber n=$n durationMs=$duration totalBefore=$total state=${activeRecorder.state}/${activeRecorder.recordingState} route=${activeRecorder.routedDevice?.let { typeName(it) } ?: "null"}")
             if(n>0) {
-                total+=n
-                val pcm=ShortArray(n)
-                var sum=0.0
-                var peak=0
-                for(i in 0 until n) {
-                    val sample=(floatChunk[i].coerceIn(-1f,1f)*32767f).toInt()
-                    pcm[i]=sample.toShort()
-                    sum+=sample.toDouble()*sample
-                    peak=max(peak,abs(sample))
-                }
+                total+=n; totalSamples=total
+                val pcm=chunk.copyOf(n)
+                var sum=0.0; var peak=0
+                for(i in 0 until n) { val sample=pcm[i].toInt(); sum+=sample.toDouble()*sample; peak=max(peak,abs(sample)) }
                 val rms=sqrt(sum/n).toInt()
                 val db=if(rms==0)-120.0 else 20*log10(rms/32768.0)
-                // Waterfall is fed independently from speaker playback.
                 offerLatest(fftQueue,pcm)
                 if(playback) offerLatest(playbackQueue,pcm)
-                if(total==n.toLong() || total % 4096L < n) logEvent("CAPTURE samples=" + total + " read=" + n + " rate=" + rate + " format=PCM_FLOAT recorder=" + activeRecorder.state + "/" + activeRecorder.recordingState + " input=" + (activeRecorder.routedDevice?.let { typeName(it) } ?: "null"))
+                if(total==n.toLong() || total % 8192L < n) logEvent("CAPTURE session=$session samples=$total read=$n rate=$rate format=PCM16 recorder=${activeRecorder.state}/${activeRecorder.recordingState}")
                 runOnUiThread { levels.text="Próbki: $total  RMS: $rms  PEAK: $peak  " + "%.1f".format(java.util.Locale.US,db) + " dBFS" }
             } else if(n<0) {
-                logEvent("ERROR AudioRecord.read=" + n + " state=" + activeRecorder.state + " recordingState=" + activeRecorder.recordingState)
+                logEvent("READ_ERROR session=$session code=$n state=${activeRecorder.state} recordingState=${activeRecorder.recordingState}")
                 break
             }
         }
-        logEvent("CAPTURE_THREAD_EXIT running=" + running + " total=" + total)
-        if(running) runOnUiThread { status.text="AudioRecord zakończył odczyt — sprawdź log." }
+        logEvent("CAPTURE_THREAD_EXIT session=$session currentSession=$sessionId running=$running total=$total readSeq=$readNumber recorder=${activeRecorder.state}/${activeRecorder.recordingState}")
+        if(running && session==sessionId) runOnUiThread { status.text="AudioRecord zakończył odczyt — sprawdź log." }
     }
     private fun fftLoop() {
         while(running || fftQueue.isNotEmpty()) {
@@ -322,7 +370,13 @@ class MainActivity : ComponentActivity() {
         }.apply { name="FX4CR-Playback"; start() }
     }
     private fun stopCapture() {
-        logEvent("STOP requested running=$running SCO=$sco")
+        val stoppingSession=sessionId
+        sessionId++
+        logEvent("STOP requested session=$stoppingSession nextSession=$sessionId running=$running SCO=$sco thread=" + Thread.currentThread().name)
+        diagnosticActive=false; handler.removeCallbacks(diagnostic)
+        pendingRecorderStart?.let { handler.removeCallbacks(it) }
+        pendingSpeakerRoute?.let { handler.removeCallbacks(it) }
+        pendingRecorderStart=null; pendingSpeakerRoute=null
         running=false
         routeWatchActive=false; handler.removeCallbacks(routeWatch)
         try{recorder?.stop()}catch(_:Exception){}
@@ -334,7 +388,7 @@ class MainActivity : ComponentActivity() {
             try{@Suppress("DEPRECATION") audioManager.isSpeakerphoneOn=false; @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=false; @Suppress("DEPRECATION") audioManager.stopBluetoothSco(); audioManager.mode=oldMode}catch(_:Exception){}
             sco=false
         }
-        logEvent("STOP completed")
+        logEvent("STOP completed stoppedSession=$stoppingSession currentSession=$sessionId")
         if(::status.isInitialized) status.text="Audio zatrzymane."
     }
     override fun onPause(){super.onPause()}
