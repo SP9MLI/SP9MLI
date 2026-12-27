@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private var rate = 12000
     private var maxHz = 4000
     private var playbackGain = 20
+    private lateinit var gainLabel: TextView
     private var selectedOutputId: Int = -1
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
@@ -125,9 +126,25 @@ class MainActivity : ComponentActivity() {
         inputSpinner = Spinner(this); root.addView(inputSpinner)
         root.addView(label("WYJŚCIE AUDIO", 14f))
         outputSpinner = Spinner(this); root.addView(outputSpinner)
-        monitor = CheckBox(this).apply { text = "ODSŁUCH NA GŁOŚNIKU"; isChecked = prefs.getBoolean("playback", false) }
+        playbackGain = prefs.getInt("gain", 20).coerceIn(1, 100)
+        monitor = CheckBox(this).apply { text = "ODSŁUCH NA SŁUCHAWCE"; isChecked = prefs.getBoolean("playback", false) }
         playback = monitor.isChecked
         root.addView(monitor)
+        gainLabel = label("WZMOCNIENIE ODSŁUCHU: ${playbackGain}× / 100×", 14f)
+        root.addView(gainLabel)
+        root.addView(SeekBar(this).apply {
+            max = 99
+            progress = playbackGain - 1
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    playbackGain = progress + 1
+                    gainLabel.text = "WZMOCNIENIE ODSŁUCHU: ${playbackGain}× / 100×"
+                    prefs.edit().putInt("gain", playbackGain).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        })
         monitor.setOnCheckedChangeListener { _, checked ->
             playback = checked
             saveSettings()
@@ -190,7 +207,7 @@ class MainActivity : ComponentActivity() {
             outputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, outputs.map{typeName(it)}.ifEmpty{listOf("Brak wyjść audio")})
             val inId=prefs.getInt("inputId", -1); val outId=prefs.getInt("outputId", -1)
             inputs.indexOfFirst{it.id==inId}.takeIf{it>=0}?.let{inputSpinner.setSelection(it)}
-            outputs.indexOfFirst{it.id==outId}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)} ?: outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)}
+            outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_EARPIECE}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)} ?: outputs.indexOfFirst{it.id==outId}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)} ?: outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)}
             status.text="Wykryto ${inputs.size} wejść i ${outputs.size} wyjść audio."
         }
     }
