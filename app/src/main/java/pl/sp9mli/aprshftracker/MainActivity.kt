@@ -175,10 +175,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val bluetoothPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) runBluetoothScan() else Toast.makeText(this, "Brak zgody BLUETOOTH_CONNECT – skanowanie ograniczone.", Toast.LENGTH_LONG).show()
-    }
-
     private val btProfileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
             when (profile) {
