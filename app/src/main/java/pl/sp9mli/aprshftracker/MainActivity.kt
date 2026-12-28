@@ -2,6 +2,13 @@ package pl.sp9mli.aprshftracker
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothHeadset
+import android.bluetooth.BluetoothA2dp
 import android.content.pm.PackageManager
 import android.media.*
 import android.os.Build
@@ -23,6 +30,11 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
     private lateinit var audioManager: AudioManager
+    private var btAdapter: BluetoothAdapter? = null
+    private var btHeadset: BluetoothHeadset? = null
+    private var btA2dp: BluetoothA2dp? = null
+    private var btLeAudio: BluetoothProfile? = null
+    private val btProfileStates = mutableMapOf<Int, String>()
     private lateinit var inputSpinner: Spinner
     private lateinit var outputSpinner: Spinner
     private lateinit var status: TextView
@@ -121,6 +133,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val bluetoothPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) runBluetoothScan() else Toast.makeText(this, "Brak zgody BLUETOOTH_CONNECT – skanowanie ograniczone.", Toast.LENGTH_LONG).show()
+    }
+
+    private val btProfileListener = object : BluetoothProfile.ServiceListener {
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            when (profile) {
+                BluetoothProfile.HEADSET -> btHeadset = proxy as? BluetoothHeadset
+                BluetoothProfile.A2DP -> btA2dp = proxy as? BluetoothA2dp
+                else -> if (Build.VERSION.SDK_INT >= 33 && profile == 22) btLeAudio = proxy
+            }
+            btProfileStates[profile] = "PROXY_CONNECTED"
+            logEvent("BT_PROFILE_PROXY_CONNECTED profile=${profileName(profile)}")
+        }
+        override fun onServiceDisconnected(profile: Int) {
+            btProfileStates[profile] = "PROXY_DISCONNECTED"
+            logEvent("BT_PROFILE_PROXY_DISCONNECTED profile=${profileName(profile)}")
+        }
+    }
+
     private val permission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) startCapture()
         else status.text = "Brak zgody na dostęp do audio."
@@ -134,6 +166,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(22, 18, 22, 24) }
         fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setPadding(0,8,0,6) }
         fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text=s; setOnClickListener { action() } }) }
@@ -167,6 +200,7 @@ class MainActivity : ComponentActivity() {
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
         }
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
+        button("SKANUJ BLUETOOTH + PROFILE") { requestBluetoothScan() }
         button("DIAGNOSTYKA ROZWINIĘTA – URZĄDZENIA + ROUTING") {
             val report = deviceDiagnostics()
             val rec = recorder
@@ -204,6 +238,133 @@ class MainActivity : ComponentActivity() {
         setContentView(ScrollView(this).apply { addView(root) })
         audioManager.registerAudioDeviceCallback(deviceCallback, handler)
         refreshDevices()
+    }
+
+
+    private fun profileName(profile: Int): String = when (profile) {
+        BluetoothProfile.HEADSET -> "HFP/HSP (HEADSET)"
+        BluetoothProfile.A2DP -> "A2DP"
+        BluetoothProfile.GATT -> "GATT"
+        BluetoothProfile.GATT_SERVER -> "GATT_SERVER"
+        22 -> "LE_AUDIO"
+        else -> "PROFILE_$profile"
+    }
+
+    private fun requestBluetoothScan() {
+        if (Build.VERSION.SDK_INT >= 31 && ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else runBluetoothScan()
+    }
+
+    @Suppress("MissingPermission")
+    private fun runBluetoothScan() {
+        val adapter = btAdapter
+        if (adapter == null) {
+            showBluetoothReport("Bluetooth adapter: BRAK\nTelefon nie udostępnia adaptera Bluetooth.")
+            return
+        }
+        val report = StringBuilder()
+        report.append("=== BLUETOOTH DIAGNOSTIC ===\\n")
+        report.append("Adapter: enabled=${adapter.isEnabled}, state=${adapter.state}, name=${adapter.name ?: "n/a"}\\n")
+        report.append("Discovery: discovering=${adapter.isDiscovering} (aktywny skan radiowy nie jest uruchamiany)\\n\\n")
+        try {
+            val bonded = adapter.bondedDevices ?: emptySet()
+            report.append("PAIRED / BONDED DEVICES (${bonded.size})\\n")
+            if (bonded.isEmpty()) report.append("Brak sparowanych urządzeń.\\n")
+            bonded.sortedBy { it.name ?: it.address }.forEach { d ->
+                report.append(deviceLine(d)).append("\\n")
+            }
+        } catch (e: Exception) {
+            report.append("Bonded devices error: ${e.javaClass.simpleName}: ${e.message}\\n")
+        }
+
+        report.append("\\nPROFILE PROXIES / CONNECTED DEVICES\\n")
+        fun profileDevices(label: String, proxy: BluetoothProfile?) {
+            if (proxy == null) {
+                report.append("$label: proxy niedostępne / oczekiwanie na usługę\\n")
+                return
+            }
+            try {
+                val list = proxy.connectedDevices ?: emptyList()
+                report.append("$label: connected=${list.size}\\n")
+                list.forEach { report.append("  ").append(deviceLine(it)).append("\\n") }
+            } catch (e: Exception) {
+                report.append("$label: odczyt niedostępny: ${e.javaClass.simpleName}: ${e.message}\\n")
+            }
+        }
+        profileDevices("HFP/HSP HEADSET", btHeadset)
+        profileDevices("A2DP", btA2dp)
+        profileDevices("LE AUDIO", btLeAudio)
+        report.append("Proxy states: ").append(btProfileStates.entries.joinToString { "${profileName(it.key)}=${it.value}" }).append("\\n")
+
+        report.append("\\nANDROID AUDIO DEVICES (GET_DEVICES_ALL)\\n")
+        try {
+            audioManager.getDevices(AudioManager.GET_DEVICES_ALL).forEach { d ->
+                report.append("id=${d.id} name=${d.productName} type=${d.type} source=${d.isSource} sink=${d.isSink} rates=${d.sampleRates?.contentToString()} channels=${d.channelCounts?.contentToString()} encodings=${d.encodings?.contentToString()}\\n")
+            }
+        } catch (e: Exception) { report.append("Audio devices error: ${e.message}\\n") }
+
+        report.append("\\nCOMMUNICATION DEVICES\\n")
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                audioManager.availableCommunicationDevices.forEach { d ->
+                    report.append("id=${d.id} name=${d.productName} type=${d.type} source=${d.isSource} sink=${d.isSink}\\n")
+                }
+                report.append("Communication device: ").append(audioManager.communicationDevice?.let { "${it.productName} type=${it.type} id=${it.id}" } ?: "none").append("\\n")
+            } catch (e: Exception) { report.append("Communication API error: ${e.message}\\n") }
+        } else report.append("API < 31\\n")
+
+        report.append("\\nSCO / AUDIO STATE\\n")
+        @Suppress("DEPRECATION")
+        report.append("isBluetoothScoOn=${audioManager.isBluetoothScoOn}, mode=${audioManager.mode}, recorderRoute=${recorder?.routedDevice?.let { "${it.productName}/${it.type}/${it.id}" } ?: "none"}\\n")
+        report.append("\\nUwagi: stan sparowania nie oznacza aktywnego profilu. Proxy i lista urządzeń audio są raportowane osobno.\\n")
+        val text = report.toString()
+        logEvent("BLUETOOTH_SCAN\\n$text")
+        showBluetoothReport(text)
+
+        // Asynchroniczne otwarcie proxy profili; ponowny raport po krótkim czasie pokaże ich stan.
+        try {
+            adapter.getProfileProxy(this, btProfileListener, BluetoothProfile.HEADSET)
+            adapter.getProfileProxy(this, btProfileListener, BluetoothProfile.A2DP)
+            if (Build.VERSION.SDK_INT >= 33) adapter.getProfileProxy(this, btProfileListener, 22)
+            handler.postDelayed({
+                val updated = buildBluetoothProfileSnapshot()
+                logEvent("BLUETOOTH_PROFILE_REFRESH\\n$updated")
+                showBluetoothReport(text + "\\n\\n=== PROFILE PROXY REFRESH ===\\n" + updated)
+            }, 1200)
+        } catch (e: Exception) {
+            logEvent("BT_PROFILE_PROXY_ERROR ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    @Suppress("MissingPermission")
+    private fun deviceLine(d: BluetoothDevice): String {
+        val address = try { d.address } catch (_: Exception) { "permission-denied" }
+        val masked = if (address.length >= 5) "**:**:**:**:" + address.takeLast(5) else address
+        val name = try { d.name ?: "(bez nazwy)" } catch (_: Exception) { "(brak uprawnień do nazwy)" }
+        val bond = try { d.bondState } catch (_: Exception) { -1 }
+        val type = try { d.type } catch (_: Exception) { -1 }
+        val bondText = when (bond) { BluetoothDevice.BOND_BONDED -> "BONDED"; BluetoothDevice.BOND_BONDING -> "BONDING"; BluetoothDevice.BOND_NONE -> "NONE"; else -> "UNKNOWN($bond)" }
+        return "name=$name address=$masked bond=$bondText deviceType=$type"
+    }
+
+    private fun buildBluetoothProfileSnapshot(): String {
+        val b = StringBuilder()
+        b.append("HFP/HSP proxy=").append(if (btHeadset == null) "NULL" else "READY").append("\\n")
+        b.append("A2DP proxy=").append(if (btA2dp == null) "NULL" else "READY").append("\\n")
+        b.append("LE Audio proxy=").append(if (btLeAudio == null) "NULL" else "READY").append("\\n")
+        return b.toString()
+    }
+
+    private fun showBluetoothReport(report: String) {
+        runOnUiThread {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Bluetooth – szczegółowa diagnostyka")
+                .setMessage(report)
+                .setPositiveButton("OK", null)
+                .setNeutralButton("UDOSTĘPNIJ LOG") { _, _ -> exportLog.launch("FX4CR-Bluetooth-diagnostics.txt") }
+                .show()
+        }
     }
 
     private fun dp(v:Int) = (v * resources.displayMetrics.density).toInt()
