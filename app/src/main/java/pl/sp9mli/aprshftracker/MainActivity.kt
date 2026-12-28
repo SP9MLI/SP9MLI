@@ -9,6 +9,12 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothA2dp
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.bluetooth.le.BluetoothLeScanner
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.*
 import android.os.Build
@@ -35,6 +41,42 @@ class MainActivity : ComponentActivity() {
     private var btA2dp: BluetoothA2dp? = null
     private var btLeAudio: BluetoothProfile? = null
     private val btProfileStates = mutableMapOf<Int, String>()
+    private val classicFound = linkedMapOf<String, String>()
+    private val bleFound = linkedMapOf<String, String>()
+    private var bleScanner: BluetoothLeScanner? = null
+    private var classicReceiverRegistered = false
+    private val btScanPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.values.all { it }) startFullBluetoothScan() else showBluetoothReport("Brak zgody na skanowanie Bluetooth: " + result.filterValues { !it }.keys.joinToString())
+    }
+    private val classicReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                BluetoothDevice.ACTION_FOUND -> {
+                    val d = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    if (d != null) {
+                        val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE).toInt()
+                        val line = deviceLine(d) + " RSSI=" + rssi + "dBm class=" + (try { d.bluetoothClass?.toString() } catch (_: Exception) { null })
+                        classicFound[d.address ?: line] = line; logEvent("BT_CLASSIC_FOUND " + line)
+                    }
+                }
+                BluetoothAdapter.ACTION_DISCOVERY_STARTED -> logEvent("BT_CLASSIC_DISCOVERY_STARTED")
+                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> logEvent("BT_CLASSIC_DISCOVERY_FINISHED")
+            }
+        }
+    }
+    private val bleCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            val d = result.device; val rec = result.scanRecord
+            val services = rec?.serviceUuids?.joinToString { it.uuid.toString() } ?: "none"
+            val name = rec?.deviceName ?: try { d.name } catch (_: Exception) { null } ?: "(bez nazwy)"
+            val md = rec?.manufacturerSpecificData
+            val manufacturer = if (md == null || md.size() == 0) "none" else (0 until md.size()).joinToString { i -> "0x" + md.keyAt(i).toString(16) + ":" + (md.valueAt(i)?.size ?: 0) + "B" }
+            val line = "name=" + name + " address=" + (try { d.address } catch (_: Exception) { "n/a" }) + " RSSI=" + result.rssi + "dBm services=" + services + " manufacturer=" + manufacturer
+            bleFound[d.address ?: line] = line; logEvent("BT_BLE_FOUND " + line)
+        }
+        override fun onScanFailed(errorCode: Int) { logEvent("BT_BLE_SCAN_FAILED code=" + errorCode) }
+    }
+
     private lateinit var inputSpinner: Spinner
     private lateinit var outputSpinner: Spinner
     private lateinit var status: TextView
@@ -200,7 +242,8 @@ class MainActivity : ComponentActivity() {
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
         }
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
-        button("SKANUJ BLUETOOTH + PROFILE") { requestBluetoothScan() }
+        button("PEŁNY SKAN BLUETOOTH CLASSIC + BLE") { requestBluetoothScan() }
+        button("ZATRZYMAJ SKAN / RAPORT") { stopFullBluetoothScan(); showBluetoothReport(fullScanReport()) }
         button("DIAGNOSTYKA ROZWINIĘTA – URZĄDZENIA + ROUTING") {
             val report = deviceDiagnostics()
             val rec = recorder
@@ -251,92 +294,59 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestBluetoothScan() {
-        if (Build.VERSION.SDK_INT >= 31 && ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
-        } else runBluetoothScan()
-    }
-
-    @Suppress("MissingPermission")
-    private fun runBluetoothScan() {
-        val adapter = btAdapter
-        if (adapter == null) {
-            showBluetoothReport("Bluetooth adapter: BRAK\nTelefon nie udostępnia adaptera Bluetooth.")
-            return
-        }
-        val report = StringBuilder()
-        report.append("=== BLUETOOTH DIAGNOSTIC ===\\n")
-        report.append("Adapter: enabled=${adapter.isEnabled}, state=${adapter.state}, name=${adapter.name ?: "n/a"}\\n")
-        report.append("Discovery: discovering=${adapter.isDiscovering} (aktywny skan radiowy nie jest uruchamiany)\\n\\n")
-        try {
-            val bonded = adapter.bondedDevices ?: emptySet()
-            report.append("PAIRED / BONDED DEVICES (${bonded.size})\\n")
-            if (bonded.isEmpty()) report.append("Brak sparowanych urządzeń.\\n")
-            bonded.sortedBy { it.name ?: it.address }.forEach { d ->
-                report.append(deviceLine(d)).append("\\n")
-            }
-        } catch (e: Exception) {
-            report.append("Bonded devices error: ${e.javaClass.simpleName}: ${e.message}\\n")
-        }
-
-        report.append("\\nPROFILE PROXIES / CONNECTED DEVICES\\n")
-        fun profileDevices(label: String, proxy: BluetoothProfile?) {
-            if (proxy == null) {
-                report.append("$label: proxy niedostępne / oczekiwanie na usługę\\n")
-                return
-            }
-            try {
-                val list = proxy.connectedDevices ?: emptyList()
-                report.append("$label: connected=${list.size}\\n")
-                list.forEach { report.append("  ").append(deviceLine(it)).append("\\n") }
-            } catch (e: Exception) {
-                report.append("$label: odczyt niedostępny: ${e.javaClass.simpleName}: ${e.message}\\n")
-            }
-        }
-        profileDevices("HFP/HSP HEADSET", btHeadset)
-        profileDevices("A2DP", btA2dp)
-        profileDevices("LE AUDIO", btLeAudio)
-        report.append("Proxy states: ").append(btProfileStates.entries.joinToString { "${profileName(it.key)}=${it.value}" }).append("\\n")
-
-        report.append("\\nANDROID AUDIO DEVICES (GET_DEVICES_ALL)\\n")
-        try {
-            audioManager.getDevices(AudioManager.GET_DEVICES_ALL).forEach { d ->
-                report.append("id=${d.id} name=${d.productName} type=${d.type} source=${d.isSource} sink=${d.isSink} rates=${d.sampleRates?.contentToString()} channels=${d.channelCounts?.contentToString()} encodings=${d.encodings?.contentToString()}\\n")
-            }
-        } catch (e: Exception) { report.append("Audio devices error: ${e.message}\\n") }
-
-        report.append("\\nCOMMUNICATION DEVICES\\n")
+        val missing = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 31) {
-            try {
-                audioManager.availableCommunicationDevices.forEach { d ->
-                    report.append("id=${d.id} name=${d.productName} type=${d.type} source=${d.isSource} sink=${d.isSink}\\n")
-                }
-                report.append("Communication device: ").append(audioManager.communicationDevice?.let { "${it.productName} type=${it.type} id=${it.id}" } ?: "none").append("\\n")
-            } catch (e: Exception) { report.append("Communication API error: ${e.message}\\n") }
-        } else report.append("API < 31\\n")
-
-        report.append("\\nSCO / AUDIO STATE\\n")
-        @Suppress("DEPRECATION")
-        report.append("isBluetoothScoOn=${audioManager.isBluetoothScoOn}, mode=${audioManager.mode}, recorderRoute=${recorder?.routedDevice?.let { "${it.productName}/${it.type}/${it.id}" } ?: "none"}\\n")
-        report.append("\\nUwagi: stan sparowania nie oznacza aktywnego profilu. Proxy i lista urządzeń audio są raportowane osobno.\\n")
-        val text = report.toString()
-        logEvent("BLUETOOTH_SCAN\\n$text")
-        showBluetoothReport(text)
-
-        // Asynchroniczne otwarcie proxy profili; ponowny raport po krótkim czasie pokaże ich stan.
-        try {
-            adapter.getProfileProxy(this, btProfileListener, BluetoothProfile.HEADSET)
-            adapter.getProfileProxy(this, btProfileListener, BluetoothProfile.A2DP)
-            if (Build.VERSION.SDK_INT >= 33) adapter.getProfileProxy(this, btProfileListener, 22)
-            handler.postDelayed({
-                val updated = buildBluetoothProfileSnapshot()
-                logEvent("BLUETOOTH_PROFILE_REFRESH\\n$updated")
-                showBluetoothReport(text + "\\n\\n=== PROFILE PROXY REFRESH ===\\n" + updated)
-            }, 1200)
-        } catch (e: Exception) {
-            logEvent("BT_PROFILE_PROXY_ERROR ${e.javaClass.simpleName}: ${e.message}")
-        }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.BLUETOOTH_SCAN)
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.BLUETOOTH_CONNECT)
+        } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (missing.isNotEmpty()) btScanPermissions.launch(missing.toTypedArray()) else startFullBluetoothScan()
     }
-
+    @Suppress("MissingPermission")
+    private fun startFullBluetoothScan() {
+        val a = btAdapter ?: run { showBluetoothReport("Brak adaptera Bluetooth"); return }
+        if (!a.isEnabled) { showBluetoothReport("Bluetooth jest wyłączony"); return }
+        stopFullBluetoothScan(); classicFound.clear(); bleFound.clear()
+        try {
+            val filter = IntentFilter().apply { addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED); addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED) }
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(classicReceiver, filter, Context.RECEIVER_NOT_EXPORTED) else @Suppress("DEPRECATION") registerReceiver(classicReceiver, filter)
+            classicReceiverRegistered = true
+            logEvent("BT_CLASSIC_START accepted=" + a.startDiscovery())
+        } catch (e: Exception) { logEvent("BT_CLASSIC_START_ERROR " + e.message) }
+        try {
+            bleScanner = a.bluetoothLeScanner
+            val scanner = bleScanner
+            if (scanner != null) { scanner.startScan(null, ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), bleCallback); logEvent("BT_BLE_START accepted=true") }
+            else logEvent("BT_BLE_SCANNER_UNAVAILABLE")
+        } catch (e: Exception) { logEvent("BT_BLE_START_ERROR " + e.javaClass.simpleName + ": " + e.message) }
+        try { a.getProfileProxy(this, btProfileListener, BluetoothProfile.HEADSET); a.getProfileProxy(this, btProfileListener, BluetoothProfile.A2DP); if (Build.VERSION.SDK_INT >= 33) a.getProfileProxy(this, btProfileListener, 22) } catch (e: Exception) { logEvent("BT_PROFILE_ERROR " + e.message) }
+        logEvent("BT_FULL_SCAN_STARTED"); status.text = "Aktywny skan Classic + BLE; wyniki zbierane przez 30 s"
+        handler.postDelayed({ stopFullBluetoothScan(); val report = fullScanReport(); logEvent("BT_FULL_REPORT\n" + report); showBluetoothReport(report) }, 30000)
+    }
+    @Suppress("MissingPermission")
+    private fun stopFullBluetoothScan() {
+        try { btAdapter?.cancelDiscovery() } catch (_: Exception) {}
+        try { bleScanner?.stopScan(bleCallback) } catch (_: Exception) {}
+        bleScanner = null
+        if (classicReceiverRegistered) { try { unregisterReceiver(classicReceiver) } catch (_: Exception) {}; classicReceiverRegistered = false }
+        logEvent("BT_SCAN_STOPPED classic=" + classicFound.size + " ble=" + bleFound.size)
+    }
+    @Suppress("MissingPermission")
+    private fun fullScanReport(): String {
+        val b = StringBuilder("=== PEŁNY SKAN BLUETOOTH ===\n")
+        b.append("Android API=").append(Build.VERSION.SDK_INT).append(" enabled=").append(try { btAdapter?.isEnabled } catch (_: Exception) { null }).append("\n")
+        b.append("\nPAIRED / BONDED\n")
+        try { (btAdapter?.bondedDevices ?: emptySet()).forEach { b.append(deviceLine(it)).append("\n") } } catch (e: Exception) { b.append("Error: ").append(e.message).append("\n") }
+        b.append("\nCLASSIC DISCOVERY RESULTS (RSSI / class)\n"); classicFound.values.forEach { b.append(it).append("\n") }; if (classicFound.isEmpty()) b.append("Brak wyników ACTION_FOUND\n")
+        b.append("\nBLE ADVERTISEMENTS (RSSI / UUID / manufacturer data)\n"); bleFound.values.forEach { b.append(it).append("\n") }; if (bleFound.isEmpty()) b.append("Brak odebranych reklam BLE\n")
+        b.append("\nCONNECTED PROFILE PROXIES\n")
+        fun profile(n: String, p: BluetoothProfile?) { b.append(n).append(" proxy=").append(if (p == null) "NOT_EXPOSED/NOT_READY" else "READY").append("\n"); if (p != null) try { p.connectedDevices.forEach { b.append("  ").append(deviceLine(it)).append(" state=").append(p.getConnectionState(it)).append("\n") } } catch (e: Exception) { b.append("  error=").append(e.message).append("\n") } }
+        profile("HEADSET (HFP/HSP API)", btHeadset); profile("A2DP", btA2dp); profile("LE_AUDIO", btLeAudio)
+        b.append("\nANDROID AUDIO ENDPOINTS\n")
+        try { audioManager.getDevices(AudioManager.GET_DEVICES_ALL).forEach { d -> b.append("id=").append(d.id).append(" name=").append(d.productName).append(" type=").append(typeName(d)).append(" source=").append(d.isSource).append(" sink=").append(d.isSink).append(" rates=").append(d.sampleRates?.contentToString()).append(" channels=").append(d.channelCounts?.contentToString()).append(" encodings=").append(d.encodings?.contentToString()).append("\n") } } catch (e: Exception) { b.append("Audio error: ").append(e.message).append("\n") }
+        if (Build.VERSION.SDK_INT >= 31) try { b.append("\nCOMMUNICATION DEVICES\n"); audioManager.availableCommunicationDevices.forEach { b.append(it.id).append(" ").append(it.productName).append(" ").append(typeName(it)).append("\n") }; b.append("Active=").append(audioManager.communicationDevice?.let { typeName(it) } ?: "none") } catch (e: Exception) { b.append("Communication API: ").append(e.message) }
+        b.append("\n\nUWAGI\nClassic discovery i BLE scan to różne mechanizmy. Urządzenie połączone może nie nadawać reklam i nie pojawić się w ACTION_FOUND. Android nie ujawnia aplikacji wszystkich profili systemowych. Usługi GATT wymagają osobnego połączenia; skan nie łączy się automatycznie z obcymi urządzeniami.")
+        return b.toString()
+    }
     @Suppress("MissingPermission")
     private fun deviceLine(d: BluetoothDevice): String {
         val address = try { d.address } catch (_: Exception) { "permission-denied" }
@@ -606,7 +616,7 @@ class MainActivity : ComponentActivity() {
         if(::status.isInitialized) status.text="Audio zatrzymane."
     }
     override fun onPause(){super.onPause()}
-    override fun onDestroy(){stopCapture();try{audioManager.unregisterAudioDeviceCallback(deviceCallback)}catch(_:Exception){};super.onDestroy()}
+    override fun onDestroy(){stopFullBluetoothScan();stopCapture();try{audioManager.unregisterAudioDeviceCallback(deviceCallback)}catch(_:Exception){};super.onDestroy()}
 
     private class WaterfallView(c:Context):View(c) {
         private val size=4096
