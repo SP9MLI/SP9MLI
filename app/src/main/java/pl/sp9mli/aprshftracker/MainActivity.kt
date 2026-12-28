@@ -30,6 +30,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var waterfall: WaterfallView
     private lateinit var rangeField: EditText
     private lateinit var monitor: CheckBox
+    private lateinit var routingMode: Spinner
+    private var lastRouteSignature = ""
+    private var recoveryEnabled = false
     private var inputs: List<AudioDeviceInfo> = emptyList()
     private var outputs: List<AudioDeviceInfo> = emptyList()
     private var recorder: AudioRecord? = null
@@ -92,12 +95,27 @@ class MainActivity : ComponentActivity() {
             val actualOut = track?.routedDevice
             val wantedIn = inputs.getOrNull(inputSpinner.selectedItemPosition)
             val wantedOut = outputs.getOrNull(outputSpinner.selectedItemPosition)
-            val inputOk = actualIn == null || wantedIn == null || actualIn.id == wantedIn.id
-            val outputOk = !playback || actualOut == null || wantedOut == null || actualOut.id == wantedOut.id
-            if (!inputOk) rec?.setPreferredDevice(wantedIn)
-            if (playback && !outputOk) track?.setPreferredDevice(wantedOut)
+            val inputOk = actualIn != null && wantedIn != null && actualIn.id == wantedIn.id
+            val outputOk = !playback || (actualOut != null && wantedOut != null && actualOut.id == wantedOut.id)
+            val signature = "IN:req=${wantedIn?.id},actual=${actualIn?.id};OUT:req=${wantedOut?.id},actual=${actualOut?.id};playback=$playback;mode=${routingMode.selectedItemPosition}"
+            if (signature != lastRouteSignature) {
+                lastRouteSignature = signature
+                logEvent("ROUTE_STATE session=$sessionId inputRequested=${wantedIn?.let { typeName(it) } ?: "none"} inputActual=${actualIn?.let { typeName(it) } ?: "NULL/UNKNOWN"} inputStatus=${if (inputOk) "MATCH" else if (actualIn == null) "UNKNOWN" else "MISMATCH"} outputRequested=${wantedOut?.let { typeName(it) } ?: "none"} outputActual=${actualOut?.let { typeName(it) } ?: "NULL/UNKNOWN"} outputStatus=${if (!playback) "DISABLED" else if (outputOk) "MATCH" else if (actualOut == null) "UNKNOWN" else "MISMATCH"}")
+            }
+            if (recoveryEnabled) {
+                if (actualIn != null && wantedIn != null && !inputOk) {
+                    val accepted = rec?.setPreferredDevice(wantedIn)
+                    logEvent("RECOVERY_INPUT requested=${typeName(wantedIn)} accepted=$accepted actualBefore=${typeName(actualIn)}")
+                }
+                if (playback && actualOut != null && wantedOut != null && !outputOk) {
+                    val accepted = track?.setPreferredDevice(wantedOut)
+                    logEvent("RECOVERY_OUTPUT requested=${typeName(wantedOut)} accepted=$accepted actualBefore=${typeName(actualOut)}")
+                }
+            }
             if (!inputOk || !outputOk) {
-                status.text = "ROUTING: przywracanie trasy • wejście=" + (actualIn?.let { typeName(it) } ?: "niezgłoszone") + " • wyjście=" + (actualOut?.let { typeName(it) } ?: "niezgłoszone")
+                status.text = "ROUTING • wejście=" + (actualIn?.let { typeName(it) } ?: "NIEZNANE") + " • wyjście=" + (actualOut?.let { typeName(it) } ?: "NIEZNANE") + if (recoveryEnabled) " • odzyskiwanie aktywne" else " • tylko obserwacja"
+            } else {
+                status.text = "ROUTING OK • wejście i wyjście zgodne z żądaniem"
             }
             handler.postDelayed(this, 1000)
         }
@@ -125,6 +143,20 @@ class MainActivity : ComponentActivity() {
         inputSpinner = Spinner(this); root.addView(inputSpinner)
         root.addView(label("WYJŚCIE AUDIO", 14f))
         outputSpinner = Spinner(this); root.addView(outputSpinner)
+        root.addView(label("TRYB NADZORU ROUTINGU", 14f))
+        routingMode = Spinner(this)
+        routingMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("PASYWNY – tylko obserwacja", "AUTO RECOVERY – próba przywrócenia"))
+        routingMode.setSelection(if (prefs.getBoolean("recovery", false)) 1 else 0)
+        recoveryEnabled = routingMode.selectedItemPosition == 1
+        routingMode.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                recoveryEnabled = position == 1
+                prefs.edit().putBoolean("recovery", recoveryEnabled).apply()
+                logEvent("ROUTING_MODE_CHANGED recovery=$recoveryEnabled")
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+        root.addView(routingMode)
         monitor = CheckBox(this).apply { text = "ODSŁUCH NA GŁOŚNIKU"; isChecked = prefs.getBoolean("playback", false) }
         playback = monitor.isChecked
         root.addView(monitor)
@@ -135,10 +167,13 @@ class MainActivity : ComponentActivity() {
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
         }
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
-        button("DIAGNOSTYKA WSZYSTKICH URZĄDZEŃ") {
+        button("DIAGNOSTYKA ROZWINIĘTA – URZĄDZENIA + ROUTING") {
             val report = deviceDiagnostics()
-            logEvent("DEVICE_DIAGNOSTICS\\n" + report)
-            android.app.AlertDialog.Builder(this).setTitle("Urządzenia audio – diagnostyka").setMessage(report)
+            val rec = recorder
+            val track = player
+            val extra = "\\n\\nSTAN STRUMIENI\\nAudioRecord: state=${rec?.state}, recording=${rec?.recordingState}, routed=${rec?.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"}\\nAudioTrack: state=${track?.state}, playState=${track?.playState}, routed=${track?.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"}\\nAudioManager: mode=${audioManager.mode}, speakerphone=${audioManager.isSpeakerphoneOn}, SCO=${audioManager.isBluetoothScoOn}\\nRecovery=$recoveryEnabled, captureRunning=$running, samples=$totalSamples"
+            logEvent("DEVICE_DIAGNOSTICS\\n" + report + extra)
+            android.app.AlertDialog.Builder(this).setTitle("Urządzenia audio – diagnostyka").setMessage(report + extra)
                 .setPositiveButton("OK", null)
                 .setNeutralButton("UDOSTĘPNIJ LOG") { _, _ -> exportLog.launch("FX4CR-AudioLab-diagnostics.txt") }
                 .show()
@@ -227,7 +262,7 @@ class MainActivity : ComponentActivity() {
         if (player==null) {
             try {
                 val min=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
-                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> selectedOutputId=d.id; val ok=it.setPreferredDevice(d); runOnUiThread { status.text="Żądane wyjście: ${typeName(d)} • preferred=${if(ok) "OK" else "odrzucone"}" } }; it.setVolume(1.0f); it.play(); logEvent("PLAYBACK_TRACK_STARTED session=$sessionId state=${it.state} playState=${it.playState} requested=${outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> typeName(d) } ?: "none"} preferred=${it.preferredDevice?.let { d -> typeName(d) } ?: "null"}"); if(running) startPlaybackWorker(it); handler.postDelayed({ val actual=it.routedDevice; logEvent("PLAYBACK_ROUTE_CHECK session=$sessionId actual=${actual?.let { d -> typeName(d) } ?: "null"}"); runOnUiThread { status.text="Wyjście odsłuchu: ${actual?.let{dev->typeName(dev)} ?: "brak raportowanego urządzenia"}" } },700) }
+                if(min>0) player=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build()).setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()).setBufferSizeInBytes(max(min*2,rate/4)).setTransferMode(AudioTrack.MODE_STREAM).build().also { outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> selectedOutputId=d.id; val ok=it.setPreferredDevice(d); runOnUiThread { status.text="Żądane wyjście: ${typeName(d)} • preferred=${if(ok) "OK" else "odrzucone"}" } }; it.setVolume(1.0f); it.play(); logEvent("PLAYBACK_TRACK_STARTED session=$sessionId state=${it.state} playState=${it.playState} requested=${outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { d -> typeName(d) } ?: "none"} preferred=${it.preferredDevice?.let { d -> typeName(d) } ?: "null"}"); if(running) startPlaybackWorker(it); it.addOnRoutingChangedListener({ changed -> logEvent("OUTPUT_ROUTING_CALLBACK session=$sessionId routed=${changed.routedDevice?.let { d -> typeName(d) } ?: "NULL/UNKNOWN"}") }, handler); handler.postDelayed({ val actual=it.routedDevice; logEvent("PLAYBACK_ROUTE_CHECK session=$sessionId actual=${actual?.let { d -> typeName(d) } ?: "null"}"); runOnUiThread { status.text="Wyjście odsłuchu: ${actual?.let{dev->typeName(dev)} ?: "brak raportowanego urządzenia"}" } },700) }
             } catch(e:Exception) { runOnUiThread { status.text="Błąd odsłuchu: ${e.message}" } }
         }
     }
@@ -307,7 +342,10 @@ class MainActivity : ComponentActivity() {
             // Playback intentionally disabled in 0.4.1: isolate Bluetooth capture and waterfall.
             waterfall.sampleRate=rate
             routeWatchActive=true; handler.removeCallbacks(routeWatch); handler.post(routeWatch)
-            logEvent("CAPTURE_STARTED session=$session rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "null"} mode=${audioManager.mode}")
+            logEvent("CAPTURE_STARTED session=$session rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"} mode=${audioManager.mode}")
+            rec.addOnRoutingChangedListener({ changed ->
+                logEvent("INPUT_ROUTING_CALLBACK session=$session routed=${changed.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
+            }, handler)
             status.text="RECORDING • ${typeName(input)} • $rate Hz • szczegółowa diagnostyka aktywna"
             playbackQueue.clear(); fftQueue.clear()
             if(fftWorker?.isAlive != true) fftWorker=Thread { fftLoop() }.apply { name="FX4CR-FFT"; start() }
