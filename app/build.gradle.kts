@@ -9,8 +9,8 @@ android {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 51
-        versionName = "0.9.6-sco-start-restore"
+        versionCode = 52
+        versionName = "0.9.7-legacy-input-routing"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
