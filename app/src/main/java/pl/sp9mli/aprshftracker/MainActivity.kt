@@ -695,6 +695,23 @@ class MainActivity : ComponentActivity() {
             paint.color=android.graphics.Color.WHITE;paint.textSize=12*resources.displayMetrics.scaledDensity
             canvas.drawText("0 Hz",8f,height-8f,paint);canvas.drawText("${maxHz/2} Hz",width/2f-25,height-8f,paint);canvas.drawText("$maxHz Hz",width-65f,height-8f,paint)
         }
-        private fun heat(v:Float):Int{val x=(v*255).toInt();return android.graphics.Color.rgb(x.coerceIn(0,255),((x-70).coerceAtLeast(0)*1.25).toInt().coerceIn(0,255),((150-x).coerceAtLeast(0)*1.4).toInt().coerceIn(0,255))}
+        // SDR-style waterfall palette: deep blue -> blue -> cyan -> yellow.
+        private fun heat(v:Float):Int {
+            val x=v.coerceIn(0f,1f)
+            val stops=arrayOf(
+                floatArrayOf(0.00f, 0f, 0f, 38f),
+                floatArrayOf(0.18f, 0f, 18f, 150f),
+                floatArrayOf(0.42f, 0f, 105f, 255f),
+                floatArrayOf(0.68f, 0f, 235f, 255f),
+                floatArrayOf(0.86f, 75f, 255f, 80f),
+                floatArrayOf(1.00f, 255f, 255f, 0f)
+            )
+            var i=0
+            while(i<stops.size-2 && x>stops[i+1][0]) i++
+            val a=stops[i]; val b=stops[i+1]
+            val t=((x-a[0])/(b[0]-a[0])).coerceIn(0f,1f)
+            fun channel(c:Int)=((a[c]+(b[c]-a[c])*t).toInt()).coerceIn(0,255)
+            return android.graphics.Color.rgb(channel(1),channel(2),channel(3))
+        }
     }
 }
