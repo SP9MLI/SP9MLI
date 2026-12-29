@@ -535,8 +535,11 @@ class MainActivity : ComponentActivity() {
             outputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, outputs.map{typeName(it)}.ifEmpty{listOf("Brak wyjść audio")})
             val inId=prefs.getInt("inputId", -1); val outId=prefs.getInt("outputId", -1)
             val inName=prefs.getString("inputName", "") ?: ""; val outName=prefs.getString("outputName", "") ?: ""
-            val inIndex=inputs.indexOfFirst{it.id==inId}.takeIf{it>=0} ?: inputs.indexOfFirst{typeName(it)==inName}.takeIf{it>=0}
-            val outIndex=outputs.indexOfFirst{it.id==outId}.takeIf{it>=0} ?: outputs.indexOfFirst{typeName(it)==outName}.takeIf{it>=0}
+            val savedFx4cr=inName.contains("FX4CR", ignoreCase=true)
+            val fx4crIndex=if(savedFx4cr) inputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BLUETOOTH_SCO && typeName(it).contains("FX4CR", ignoreCase=true)}.takeIf{it>=0} else null
+            val inIndex=fx4crIndex ?: inputs.indexOfFirst{typeName(it)==inName}.takeIf{it>=0} ?: inputs.indexOfFirst{it.id==inId}.takeIf{it>=0}
+            val outIndex=outputs.indexOfFirst{typeName(it)==outName}.takeIf{it>=0} ?: outputs.indexOfFirst{it.id==outId}.takeIf{it>=0}
+            if(savedFx4cr && fx4crIndex==null) logEvent("FX4CR_AUTO_SELECT_WAIT savedName=$inName") else if(fx4crIndex!=null) logEvent("FX4CR_AUTO_SELECT_MATCH device=${typeName(inputs[fx4crIndex])}")
             inIndex?.let{inputSpinner.setSelection(it)}
             outIndex?.let{outputSpinner.setSelection(it)} ?: outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)}
             status.text="Wykryto ${inputs.size} wejść i ${outputs.size} wyjść audio."
