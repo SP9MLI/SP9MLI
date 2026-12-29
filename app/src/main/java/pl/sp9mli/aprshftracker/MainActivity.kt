@@ -99,7 +99,50 @@ class MainActivity : ComponentActivity() {
     private val playbackQueue = ArrayBlockingQueue<ShortArray>(12)
     private val fftQueue = ArrayBlockingQueue<ShortArray>(12)
     private var sco = false
+    private var scoReceiverRegistered = false
+    private var scoRequestedSession = 0L
+    private var pendingScoInput: AudioDeviceInfo? = null
+    private var pendingScoOutput: AudioDeviceInfo? = null
     private var oldMode = AudioManager.MODE_NORMAL
+    private val scoTimeout = Runnable {
+        val session = scoRequestedSession
+        if (session == sessionId && pendingScoInput != null && recorder == null) {
+            logEvent("SCO_CONNECT_TIMEOUT session=$session scoOn=${audioManager.isBluetoothScoOn}")
+            pendingScoInput = null
+            pendingScoOutput = null
+            status.text = "Bluetooth SCO nie zestawiło się w ciągu 8 s. Sprawdź profil audio radia."
+            stopCapture()
+        }
+    }
+    private val scoStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED) return
+            val state = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, AudioManager.SCO_AUDIO_STATE_ERROR)
+            logEvent("SCO_STATE_BROADCAST state=$state session=$sessionId requestedSession=$scoRequestedSession scoOn=${audioManager.isBluetoothScoOn}")
+            when (state) {
+                AudioManager.SCO_AUDIO_STATE_CONNECTED -> {
+                    val session = scoRequestedSession
+                    val input = pendingScoInput
+                    val output = pendingScoOutput
+                    if (session == sessionId && input != null && recorder == null) {
+                        handler.removeCallbacks(scoTimeout)
+                        pendingScoInput = null
+                        pendingScoOutput = null
+                        logEvent("SCO_CONNECTED_READY session=$session")
+                        createRecorder(input, output, session)
+                    } else {
+                        logEvent("SCO_CONNECTED_IGNORED staleOrNoPending session=$session current=$sessionId")
+                    }
+                }
+                AudioManager.SCO_AUDIO_STATE_DISCONNECTED -> {
+                    if (pendingScoInput != null) status.text = "Bluetooth SCO rozłączone – oczekiwanie na ponowne zestawienie…"
+                }
+                AudioManager.SCO_AUDIO_STATE_CONNECTING -> {
+                    status.text = "Bluetooth SCO/HFP – zestawianie połączenia…"
+                }
+            }
+        }
+    }
     private var rate = 12000
     private var maxHz = 4000
     private var playbackGain = 20
@@ -206,6 +249,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        val scoFilter = IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(scoStateReceiver, scoFilter, Context.RECEIVER_NOT_EXPORTED)
+        else @Suppress("DEPRECATION") registerReceiver(scoStateReceiver, scoFilter)
+        scoReceiverRegistered = true
+        logEvent("SCO_RECEIVER_REGISTERED")
         loadSettings()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(22, 18, 22, 24) }
         fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setPadding(0,8,0,6) }
@@ -535,19 +583,29 @@ class MainActivity : ComponentActivity() {
             if(input.type==AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
                 oldMode=audioManager.mode
                 audioManager.mode=AudioManager.MODE_IN_COMMUNICATION
+                pendingScoInput=input
+                pendingScoOutput=output
+                scoRequestedSession=session
+                sco=true
+                logEvent("SCO_START_REQUEST session=$session mode=${audioManager.mode} scoOnBefore=${audioManager.isBluetoothScoOn}")
+                status.text="Bluetooth SCO/HFP – oczekiwanie na potwierdzenie połączenia…"
+                handler.removeCallbacks(scoTimeout)
+                handler.postDelayed(scoTimeout,8000)
                 @Suppress("DEPRECATION") audioManager.startBluetoothSco()
                 @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=true
-                sco=true
-                logEvent("SCO_START_REQUEST session=$session mode=${audioManager.mode} scoOn=${audioManager.isBluetoothScoOn}")
-                status.text="Uruchamianie Bluetooth SCO/HFP – oczekiwanie na audio…"
-                val recorderTask = Runnable {
-                    if (session != sessionId) { logEvent("STALE_RECORDER_CALLBACK ignored session=$session current=$sessionId"); return@Runnable }
-                    pendingRecorderStart=null
-                    logEvent("RECORDER_CALLBACK_FIRE session=$session")
-                    createRecorder(input,output,session)
+                logEvent("SCO_START_ISSUED session=$session scoOnAfter=${audioManager.isBluetoothScoOn}")
+                // Some Android builds may already have SCO connected before the broadcast is observed.
+                if (audioManager.isBluetoothScoOn) {
+                    logEvent("SCO_ALREADY_ON_CHECK session=$session")
+                    handler.post {
+                        if (session == sessionId && pendingScoInput != null) {
+                            handler.removeCallbacks(scoTimeout)
+                            pendingScoInput = null
+                            pendingScoOutput = null
+                            createRecorder(input, output, session)
+                        }
+                    }
                 }
-                pendingRecorderStart=recorderTask
-                handler.postDelayed(recorderTask,1200)
             } else createRecorder(input,output,session)
         } catch(e:Exception) {
             logEvent("START_EXCEPTION session=$session ${e.javaClass.simpleName}: ${e.message}")
@@ -686,6 +744,10 @@ class MainActivity : ComponentActivity() {
         diagnosticActive=false; handler.removeCallbacks(diagnostic)
         pendingRecorderStart?.let { handler.removeCallbacks(it) }
         pendingRecorderStart=null
+        handler.removeCallbacks(scoTimeout)
+        pendingScoInput = null
+        pendingScoOutput = null
+        scoRequestedSession = 0L
         running=false
         routeWatchActive=false; handler.removeCallbacks(routeWatch)
         try{recorder?.stop()}catch(_:Exception){}
@@ -701,7 +763,16 @@ class MainActivity : ComponentActivity() {
         if(::status.isInitialized) status.text="Audio zatrzymane."
     }
     override fun onPause(){super.onPause()}
-    override fun onDestroy(){stopFullBluetoothScan();stopCapture();try{audioManager.unregisterAudioDeviceCallback(deviceCallback)}catch(_:Exception){};super.onDestroy()}
+    override fun onDestroy(){
+        stopFullBluetoothScan()
+        stopCapture()
+        try { audioManager.unregisterAudioDeviceCallback(deviceCallback) } catch (_:Exception) {}
+        if (scoReceiverRegistered) {
+            try { unregisterReceiver(scoStateReceiver) } catch (_:Exception) {}
+            scoReceiverRegistered = false
+        }
+        super.onDestroy()
+    }
 
     private class WaterfallView(c:Context):View(c) {
         private val size=4096
