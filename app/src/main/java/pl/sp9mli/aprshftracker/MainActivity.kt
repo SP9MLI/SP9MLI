@@ -269,7 +269,6 @@ class MainActivity : ComponentActivity() {
         inputSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (inputs.isNotEmpty()) {
-                    saveSettings()
                     logEvent("INPUT_SELECTION_CHANGED requested=" + typeName(inputs[position]))
                     if (running) status.text = "Zmieniono wejście. Zatrzymaj i uruchom audio ponownie, aby przełączyć źródło."
                 }
@@ -281,7 +280,6 @@ class MainActivity : ComponentActivity() {
         outputSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (outputs.isNotEmpty()) {
-                    saveSettings()
                     val selected = outputs[position]
                     logEvent("OUTPUT_SELECTION_CHANGED requested=" + typeName(selected))
                     if (running && playback) applyOutputRoute(selected)
@@ -297,7 +295,6 @@ class MainActivity : ComponentActivity() {
         routingMode.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 recoveryEnabled = position == 1
-                prefs.edit().putBoolean("recovery", recoveryEnabled).apply()
                 logEvent("ROUTING_MODE_CHANGED recovery=$recoveryEnabled")
             }
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
@@ -308,7 +305,6 @@ class MainActivity : ComponentActivity() {
         root.addView(monitor)
         monitor.setOnCheckedChangeListener { _, checked ->
             playback = checked
-            saveSettings()
             if (running) updatePlaybackRoute()
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
         }
@@ -333,8 +329,7 @@ class MainActivity : ComponentActivity() {
         button("ZAPISZ / UDOSTĘPNIJ LOG") { if (!logFile.exists()) logEvent("Eksport ręczny"); exportLog.launch("FX4CR-AudioLab-log.txt") }
         button("WYCZYŚĆ LOG") { synchronized(logLock) { logFile.writeText("") }; logEvent("Log wyczyszczony"); Toast.makeText(this, "Log wyczyszczony", Toast.LENGTH_SHORT).show() }
         button("START AUDIO") {
-            saveSettings()
-            status.text = "Ustawienia zapisane. Uruchamiam audio…"
+            status.text = "Uruchamiam audio z bieżącymi ustawieniami…"
             requestPermission()
         }
         button("STOP AUDIO") { stopCapture() }
@@ -539,13 +534,16 @@ class MainActivity : ComponentActivity() {
             inputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, inputs.map{typeName(it)}.ifEmpty{listOf("Brak wejść audio")})
             outputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, outputs.map{typeName(it)}.ifEmpty{listOf("Brak wyjść audio")})
             val inId=prefs.getInt("inputId", -1); val outId=prefs.getInt("outputId", -1)
-            inputs.indexOfFirst{it.id==inId}.takeIf{it>=0}?.let{inputSpinner.setSelection(it)}
-            outputs.indexOfFirst{it.id==outId}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)} ?: outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)}
+            val inName=prefs.getString("inputName", "") ?: ""; val outName=prefs.getString("outputName", "") ?: ""
+            val inIndex=inputs.indexOfFirst{it.id==inId}.takeIf{it>=0} ?: inputs.indexOfFirst{typeName(it)==inName}.takeIf{it>=0}
+            val outIndex=outputs.indexOfFirst{it.id==outId}.takeIf{it>=0} ?: outputs.indexOfFirst{typeName(it)==outName}.takeIf{it>=0}
+            inIndex?.let{inputSpinner.setSelection(it)}
+            outIndex?.let{outputSpinner.setSelection(it)} ?: outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)}
             status.text="Wykryto ${inputs.size} wejść i ${outputs.size} wyjść audio."
         }
     }
     private fun loadSettings() {
-        maxHz = prefs.getInt("maxHz", 4000).coerceIn(500, 8000)
+        maxHz = prefs.getInt("maxHz", 4000).coerceIn(0, 5000)
         playback = prefs.getBoolean("playback", false)
         playbackGain = prefs.getInt("gain", 20).coerceIn(1, 40)
         recoveryEnabled = prefs.getBoolean("recovery", false)
@@ -556,7 +554,9 @@ class MainActivity : ComponentActivity() {
         prefs.edit()
             .putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1)
             .putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1)
-            .putInt("maxHz", maxHz)
+            .putString("inputName", inputs.getOrNull(inputSpinner.selectedItemPosition)?.let { typeName(it) } ?: "")
+            .putString("outputName", outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { typeName(it) } ?: "")
+            .putInt("maxHz", maxHz.coerceIn(0, 5000))
             .putBoolean("playback", playback)
             .putInt("gain", playbackGain)
             .putBoolean("recovery", recoveryEnabled)
@@ -598,7 +598,6 @@ class MainActivity : ComponentActivity() {
         stopCapture()
         val session = sessionId + 1
         sessionId = session
-        saveSettings()
         val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run { status.text="Nie znaleziono wejścia audio."; return }
         val output:AudioDeviceInfo?=outputs.getOrNull(outputSpinner.selectedItemPosition)
         totalSamples=0L; lastReadCompletedAt=0L; readInProgressSince=0L
