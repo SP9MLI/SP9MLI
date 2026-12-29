@@ -212,8 +212,29 @@ class MainActivity : ComponentActivity() {
         root.addView(label("Audio capture 16 kHz PCM16  |  FFT waterfall  |  odsłuch opcjonalny", 13f))
         root.addView(label("WEJŚCIE AUDIO", 14f))
         inputSpinner = Spinner(this); root.addView(inputSpinner)
+        inputSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (inputs.isNotEmpty()) {
+                    saveSettings()
+                    logEvent("INPUT_SELECTION_CHANGED requested=" + typeName(inputs[position]))
+                    if (running) status.text = "Zmieniono wejście. Zatrzymaj i uruchom audio ponownie, aby przełączyć źródło."
+                }
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
         root.addView(label("WYJŚCIE AUDIO", 14f))
         outputSpinner = Spinner(this); root.addView(outputSpinner)
+        outputSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (outputs.isNotEmpty()) {
+                    saveSettings()
+                    val selected = outputs[position]
+                    logEvent("OUTPUT_SELECTION_CHANGED requested=" + typeName(selected))
+                    if (running && playback) applyOutputRoute(selected)
+                }
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
         root.addView(label("TRYB NADZORU ROUTINGU", 14f))
         routingMode = Spinner(this)
         routingMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("PASYWNY – tylko obserwacja", "AUTO RECOVERY – próba przywrócenia"))
@@ -423,9 +444,29 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", playback).putInt("gain", playbackGain).apply() }
+    private fun applyOutputRoute(device: AudioDeviceInfo) {
+        val track = player
+        if (track == null) { logEvent("OUTPUT_ROUTE_DEFERRED no AudioTrack yet requested=" + typeName(device)); return }
+        try {
+            val accepted = track.setPreferredDevice(device)
+            val actual = track.routedDevice
+            logEvent("OUTPUT_ROUTE_REQUEST requested=" + typeName(device) + " accepted=" + accepted + " actual=" + (actual?.let { typeName(it) } ?: "NULL/UNKNOWN"))
+            status.text = "Wyjście żądane: " + typeName(device) + " • accepted=" + accepted + " • faktyczne: " + (actual?.let { typeName(it) } ?: "niepotwierdzone")
+            handler.postDelayed({
+                val verified = track.routedDevice
+                logEvent("OUTPUT_ROUTE_VERIFY requested=" + typeName(device) + " actual=" + (verified?.let { typeName(it) } ?: "NULL/UNKNOWN"))
+                if (player === track) status.text = "Wyjście: " + (verified?.let { typeName(it) } ?: "Android nie raportuje trasy")
+            }, 900)
+        } catch (e: Exception) {
+            logEvent("OUTPUT_ROUTE_EXCEPTION " + e.javaClass.simpleName + ": " + e.message)
+            status.text = "Błąd zmiany wyjścia: " + e.message
+        }
+    }
     private fun updatePlaybackRoute() {
         if (!running) return
         if (!playback) { try { player?.pause(); player?.flush(); player?.release() } catch (_:Exception) {}; player=null; playbackWorker?.interrupt(); playbackWorker=null; playbackQueue.clear(); return }
+        val selectedDevice = outputs.getOrNull(outputSpinner.selectedItemPosition)
+        if (player != null && selectedDevice != null) { applyOutputRoute(selectedDevice); return }
         if (player==null) {
             try {
                 val min=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
