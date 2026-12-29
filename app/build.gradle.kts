@@ -9,8 +9,8 @@ android {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 50
-        versionName = "0.9.5-manual-settings-save"
+        versionCode = 51
+        versionName = "0.9.6-sco-start-restore"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
