@@ -338,17 +338,41 @@ class MainActivity : ComponentActivity() {
             requestPermission()
         }
         button("STOP AUDIO") { stopCapture() }
-        root.addView(label("ZAKRES WODOSPADU (Hz)", 14f))
+        root.addView(label("SZEROKOŚĆ WODOSKADU (0–5000 Hz)", 14f))
         val rangeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
-        rangeField = EditText(this).apply { setText(prefs.getInt("maxHz", 4000).toString()); inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true) }
+        rangeField = EditText(this).apply { setText(prefs.getInt("maxHz", 4000).coerceIn(0, 5000).toString()); inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true) }
         rangeRow.addView(rangeField, LinearLayout.LayoutParams(0, dp(52), 1f))
+        val rangeSliderLabel = label("Zakres: 0–${maxHz} Hz", 12f)
+        val rangeSlider = SeekBar(this).apply {
+            max = 5000
+            progress = maxHz.coerceIn(0, 5000)
+        }
+        rangeSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                maxHz = progress
+                rangeField.setText(progress.toString())
+                rangeSliderLabel.text = "Zakres: 0–${progress} Hz"
+                waterfall.maxHz = progress
+                waterfall.invalidate()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
         rangeRow.addView(Button(this).apply { text="USTAW"; setOnClickListener {
             val value = rangeField.text.toString().toIntOrNull()
-            if (value == null || value !in 500..(rate/2)) Toast.makeText(this@MainActivity, "Zakres musi być 500–${rate/2} Hz", Toast.LENGTH_SHORT).show()
-            else { maxHz=value; waterfall.maxHz=value; waterfall.invalidate() }
+            if (value == null || value !in 0..5000) Toast.makeText(this@MainActivity, "Zakres musi być od 0 do 5000 Hz", Toast.LENGTH_SHORT).show()
+            else {
+                maxHz = value
+                rangeSlider.progress = value
+                rangeSliderLabel.text = "Zakres: 0–${value} Hz"
+                waterfall.maxHz = value
+                waterfall.invalidate()
+            }
         } })
         root.addView(rangeRow)
-        root.addView(label("Widmo audio w Hz. Domyślnie 0–4000 Hz; zakres zmienia tylko prezentację, nie próbki wejściowe.", 12f))
+        root.addView(rangeSliderLabel)
+        root.addView(rangeSlider)
+        root.addView(label("Suwak i pole ręczne ustawiają górną granicę widma: od 0 do 5000 Hz. Nie zmieniają próbek wejściowych.", 12f))
         waterfall = WaterfallView(this)
         waterfall.maxHz = maxHz
         waterfall.gainDb = waterfallGainDb
