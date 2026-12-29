@@ -9,8 +9,8 @@ android {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 42
-        versionName = "0.6.0-bt-scanner"
+        versionCode = 43
+        versionName = "0.7.0-bt-audio-routing"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
