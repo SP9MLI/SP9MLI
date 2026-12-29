@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
     private var rate = 12000
     private var maxHz = 4000
     private var playbackGain = 20
+    private var waterfallGainDb = 0
     private var selectedOutputId: Int = -1
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
@@ -205,9 +206,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        loadSettings()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(22, 18, 22, 24) }
         fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setPadding(0,8,0,6) }
         fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text=s; setOnClickListener { action() } }) }
+        root.addView(label("USTAWIENIA: WCZYTANO I ZASTOSOWANO", 13f).apply {
+            setTextColor(android.graphics.Color.rgb(40, 150, 90))
+            setPadding(0, 0, 0, 8)
+        })
         root.addView(label("SP9MLI  •  FX-4CR AUDIO LAB", 23f))
         root.addView(label("Audio capture 16 kHz PCM16  |  FFT waterfall  |  odsłuch opcjonalny", 13f))
         root.addView(label("WEJŚCIE AUDIO", 14f))
@@ -238,7 +244,7 @@ class MainActivity : ComponentActivity() {
         root.addView(label("TRYB NADZORU ROUTINGU", 14f))
         routingMode = Spinner(this)
         routingMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("PASYWNY – tylko obserwacja", "AUTO RECOVERY – próba przywrócenia"))
-        routingMode.setSelection(if (prefs.getBoolean("recovery", false)) 1 else 0)
+        routingMode.setSelection(if (recoveryEnabled) 1 else 0)
         recoveryEnabled = routingMode.selectedItemPosition == 1
         routingMode.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -278,7 +284,11 @@ class MainActivity : ComponentActivity() {
         root.addView(status); root.addView(levels)
         button("ZAPISZ / UDOSTĘPNIJ LOG") { if (!logFile.exists()) logEvent("Eksport ręczny"); exportLog.launch("FX4CR-AudioLab-log.txt") }
         button("WYCZYŚĆ LOG") { synchronized(logLock) { logFile.writeText("") }; logEvent("Log wyczyszczony"); Toast.makeText(this, "Log wyczyszczony", Toast.LENGTH_SHORT).show() }
-        button("START AUDIO") { requestPermission() }
+        button("START AUDIO") {
+            saveSettings()
+            status.text = "Ustawienia zapisane. Uruchamiam audio…"
+            requestPermission()
+        }
         button("STOP AUDIO") { stopCapture() }
         root.addView(label("ZAKRES WODOSPADU (Hz)", 14f))
         val rangeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
@@ -293,7 +303,26 @@ class MainActivity : ComponentActivity() {
         root.addView(label("Widmo audio w Hz. Domyślnie 0–4000 Hz; zakres zmienia tylko prezentację, nie próbki wejściowe.", 12f))
         waterfall = WaterfallView(this)
         waterfall.maxHz = maxHz
+        waterfall.gainDb = waterfallGainDb
         root.addView(waterfall, LinearLayout.LayoutParams(-1, dp(300)))
+        root.addView(label("WZMOCNIENIE WODOSPADU", 14f))
+        val waterfallGainLabel = label("Wzmocnienie: +${waterfallGainDb} dB", 12f)
+        root.addView(waterfallGainLabel)
+        val waterfallGainSlider = SeekBar(this).apply {
+            max = 40
+            progress = waterfallGainDb.coerceIn(0, 40)
+        }
+        waterfallGainSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                waterfallGainDb = progress
+                waterfall.gainDb = progress
+                waterfallGainLabel.text = "Wzmocnienie: +${progress} dB"
+                waterfall.invalidate()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+        root.addView(waterfallGainSlider)
         button("WYCZYŚĆ WODOSKAD") { waterfall.clear() }
         setContentView(ScrollView(this).apply { addView(root) })
         audioManager.registerAudioDeviceCallback(deviceCallback, handler)
@@ -443,7 +472,26 @@ class MainActivity : ComponentActivity() {
             status.text="Wykryto ${inputs.size} wejść i ${outputs.size} wyjść audio."
         }
     }
-    private fun saveSettings() { prefs.edit().putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1).putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1).putInt("maxHz", maxHz).putBoolean("playback", playback).putInt("gain", playbackGain).apply() }
+    private fun loadSettings() {
+        maxHz = prefs.getInt("maxHz", 4000).coerceIn(500, 8000)
+        playback = prefs.getBoolean("playback", false)
+        playbackGain = prefs.getInt("gain", 20).coerceIn(1, 40)
+        recoveryEnabled = prefs.getBoolean("recovery", false)
+        waterfallGainDb = prefs.getInt("waterfallGainDb", 0).coerceIn(0, 40)
+        logEvent("SETTINGS_LOADED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb inputId=${prefs.getInt("inputId", -1)} outputId=${prefs.getInt("outputId", -1)}")
+    }
+    private fun saveSettings() {
+        prefs.edit()
+            .putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1)
+            .putInt("outputId", outputs.getOrNull(outputSpinner.selectedItemPosition)?.id ?: -1)
+            .putInt("maxHz", maxHz)
+            .putBoolean("playback", playback)
+            .putInt("gain", playbackGain)
+            .putBoolean("recovery", recoveryEnabled)
+            .putInt("waterfallGainDb", waterfallGainDb)
+            .apply()
+        logEvent("SETTINGS_SAVED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb")
+    }
     private fun applyOutputRoute(device: AudioDeviceInfo) {
         val track = player
         if (track == null) { logEvent("OUTPUT_ROUTE_DEFERRED no AudioTrack yet requested=" + typeName(device)); return }
@@ -666,6 +714,7 @@ class MainActivity : ComponentActivity() {
         private val bg=android.graphics.Paint().apply{color=android.graphics.Color.BLACK}
         var sampleRate=48000
         var maxHz=4000
+        var gainDb=0
         fun clear(){synchronized(lock){rowCount=0;filled=0;rows.forEach{it.fill(0f)}};postInvalidate()}
         fun addSamples(data:ShortArray,n:Int) {
             var offset=0
@@ -686,7 +735,7 @@ class MainActivity : ComponentActivity() {
                 len=len shl 1
             }
             val bins=FloatArray(512);val maxBin=(maxHz.toDouble()*size/sampleRate).toInt().coerceIn(1,size/2)
-            for(x in bins.indices){val bin=(x.toDouble()/(bins.size-1)*maxBin).toInt().coerceIn(1,size/2-1);val mag=hypot(re[bin],im[bin])*2/size;bins[x]=((20*log10(max(mag,1e-7))+90)/65).toFloat().coerceIn(0f,1f)}
+            for(x in bins.indices){val bin=(x.toDouble()/(bins.size-1)*maxBin).toInt().coerceIn(1,size/2-1);val mag=hypot(re[bin],im[bin])*2/size;bins[x]=((20*log10(max(mag,1e-7))+90+gainDb)/65).toFloat().coerceIn(0f,1f)}
             synchronized(lock){for(r in rows.size-1 downTo 1)rows[r]=rows[r-1].copyOf();rows[0]=bins;rowCount=min(rowCount+1,rows.size)}
             postInvalidate()
         }
