@@ -607,31 +607,24 @@ class MainActivity : ComponentActivity() {
         logEvent("START session=$session input=" + typeName(input) + " output=" + (output?.let { typeName(it) } ?: "none") + " playback=" + playback)
         try {
             if(input.type==AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                // Restore the SCO startup sequence from the proven 0.8.0 implementation:
+                // request SCO, then allow the Android Bluetooth audio route to settle for 1200 ms
+                // before creating AudioRecord. Do not treat isBluetoothScoOn as proof of PCM readiness.
                 oldMode=audioManager.mode
                 audioManager.mode=AudioManager.MODE_IN_COMMUNICATION
-                pendingScoInput=input
-                pendingScoOutput=output
-                scoRequestedSession=session
-                sco=true
-                logEvent("SCO_START_REQUEST session=$session mode=${audioManager.mode} scoOnBefore=${audioManager.isBluetoothScoOn}")
-                status.text="Bluetooth SCO/HFP – oczekiwanie na potwierdzenie połączenia…"
-                handler.removeCallbacks(scoTimeout)
-                handler.postDelayed(scoTimeout,8000)
                 @Suppress("DEPRECATION") audioManager.startBluetoothSco()
                 @Suppress("DEPRECATION") audioManager.isBluetoothScoOn=true
-                logEvent("SCO_START_ISSUED session=$session scoOnAfter=${audioManager.isBluetoothScoOn}")
-                // Some Android builds may already have SCO connected before the broadcast is observed.
-                if (audioManager.isBluetoothScoOn) {
-                    logEvent("SCO_ALREADY_ON_CHECK session=$session")
-                    handler.post {
-                        if (session == sessionId && pendingScoInput != null) {
-                            handler.removeCallbacks(scoTimeout)
-                            pendingScoInput = null
-                            pendingScoOutput = null
-                            createRecorder(input, output, session)
-                        }
-                    }
+                sco=true
+                logEvent("SCO_START_REQUEST session=$session mode=${audioManager.mode} scoOn=${audioManager.isBluetoothScoOn}")
+                status.text="Uruchamianie Bluetooth SCO/HFP – oczekiwanie na audio…"
+                val recorderTask = Runnable {
+                    if (session != sessionId) { logEvent("STALE_RECORDER_CALLBACK ignored session=$session current=$sessionId"); return@Runnable }
+                    pendingRecorderStart=null
+                    logEvent("RECORDER_CALLBACK_FIRE session=$session")
+                    createRecorder(input,output,session)
                 }
+                pendingRecorderStart=recorderTask
+                handler.postDelayed(recorderTask,1200)
             } else createRecorder(input,output,session)
         } catch(e:Exception) {
             logEvent("START_EXCEPTION session=$session ${e.javaClass.simpleName}: ${e.message}")
