@@ -719,14 +719,24 @@ class MainActivity : ComponentActivity() {
             if(n>0) {
                 total+=n; totalSamples=total
                 val pcm=chunk.copyOf(n)
-                var sum=0.0; var peak=0
-                for(i in 0 until n) { val sample=pcm[i].toInt(); sum+=sample.toDouble()*sample; peak=max(peak,abs(sample)) }
+                var sum=0.0; var peak=0; var minSample=Short.MAX_VALUE.toInt(); var maxSample=Short.MIN_VALUE.toInt(); var nonZero=0
+                for(i in 0 until n) {
+                    val sample=pcm[i].toInt()
+                    sum+=sample.toDouble()*sample
+                    peak=max(peak,abs(sample))
+                    minSample=min(minSample,sample)
+                    maxSample=max(maxSample,sample)
+                    if(sample!=0) nonZero++
+                }
                 val rms=sqrt(sum/n).toInt()
                 val db=if(rms==0)-120.0 else 20*log10(rms/32768.0)
+                val routed=activeRecorder.routedDevice
+                val preferred=activeRecorder.preferredDevice
+                if(readNumber==1L || readNumber%50L==0L) logEvent("PCM_DIAG session=$session seq=$readNumber n=$n min=$minSample max=$maxSample nonZero=$nonZero rms=$rms peak=$peak requestedPreferred=${preferred?.let { typeName(it) } ?: "NULL"} actualRoute=${routed?.let { typeName(it) } ?: "NULL"}")
                 offerLatest(fftQueue,pcm)
                 if(playback) offerLatest(playbackQueue,pcm)
                 if(total==n.toLong() || total % 8192L < n) logEvent("CAPTURE session=$session samples=$total read=$n rate=$rate format=PCM16 recorder=${activeRecorder.state}/${activeRecorder.recordingState}")
-                runOnUiThread { levels.text="Próbki: $total  RMS: $rms  PEAK: $peak  " + "%.1f".format(java.util.Locale.US,db) + " dBFS" }
+                runOnUiThread { levels.text="Próbki: $total  RMS: $rms  PEAK: $peak  " + "%.1f".format(java.util.Locale.US,db) + " dBFS\nPCM MIN: $minSample  MAX: $maxSample  NIEZEROWE: $nonZero/$n\nWEJŚCIE: ${routed?.let { typeName(it) } ?: "NULL"}  PREFERRED: ${preferred?.let { typeName(it) } ?: "NULL"}" }
             } else if(n<0) {
                 logEvent("READ_ERROR session=$session code=$n state=${activeRecorder.state} recordingState=${activeRecorder.recordingState}")
                 break
