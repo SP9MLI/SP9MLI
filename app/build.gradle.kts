@@ -9,8 +9,8 @@ android {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 49
-        versionName = "0.9.4-pcm-input-diagnostics"
+        versionCode = 50
+        versionName = "0.9.5-manual-settings-save"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
