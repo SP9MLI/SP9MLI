@@ -193,45 +193,31 @@ class MainActivity : ComponentActivity() {
             val actualOut = track?.routedDevice
             val wantedIn = inputs.getOrNull(inputSpinner.selectedItemPosition)
             val wantedOut = outputs.getOrNull(outputSpinner.selectedItemPosition)
-            val inputOk = actualIn != null && wantedIn != null && actualIn.id == wantedIn.id
-            val outputOk = !playback || (actualOut != null && wantedOut != null && actualOut.id == wantedOut.id)
+
+            // Restore the earlier input-route behavior: retry the selected input
+            // whenever Android reports a different actual input device.
+            // A null routedDevice remains "unknown", not a confirmed mismatch.
+            val inputOk = actualIn == null || wantedIn == null || actualIn.id == wantedIn.id
+            val outputOk = !playback || (actualOut == null || wantedOut == null || actualOut.id == wantedOut.id)
             val signature = "IN:req=${wantedIn?.id},actual=${actualIn?.id};OUT:req=${wantedOut?.id},actual=${actualOut?.id};playback=$playback;mode=${routingMode.selectedItemPosition}"
             if (signature != lastRouteSignature) {
                 lastRouteSignature = signature
-                logEvent("ROUTE_STATE session=$sessionId inputRequested=${wantedIn?.let { typeName(it) } ?: "none"} inputActual=${actualIn?.let { typeName(it) } ?: "NULL/UNKNOWN"} inputStatus=${if (inputOk) "MATCH" else if (actualIn == null) "UNKNOWN" else "MISMATCH"} outputRequested=${wantedOut?.let { typeName(it) } ?: "none"} outputActual=${actualOut?.let { typeName(it) } ?: "NULL/UNKNOWN"} outputStatus=${if (!playback) "DISABLED" else if (outputOk) "MATCH" else if (actualOut == null) "UNKNOWN" else "MISMATCH"}")
+                logEvent("ROUTE_STATE session=$sessionId inputRequested=${wantedIn?.let { typeName(it) } ?: "none"} inputActual=${actualIn?.let { typeName(it) } ?: "NULL/UNKNOWN"} inputStatus=${if (inputOk) "MATCH/UNKNOWN" else "MISMATCH"} outputRequested=${wantedOut?.let { typeName(it) } ?: "none"} outputActual=${actualOut?.let { typeName(it) } ?: "NULL/UNKNOWN"} outputStatus=${if (!playback) "DISABLED" else if (outputOk) "MATCH/UNKNOWN" else "MISMATCH"}")
             }
-            if (recoveryEnabled) {
-                if (actualIn != null && wantedIn != null && !inputOk) {
-                    val accepted = rec?.setPreferredDevice(wantedIn)
-                    logEvent("RECOVERY_INPUT requested=${typeName(wantedIn)} accepted=$accepted actualBefore=${typeName(actualIn)}")
-                }
-                if (playback && actualOut != null && wantedOut != null && !outputOk) {
-                    val accepted = track?.setPreferredDevice(wantedOut)
-                    logEvent("RECOVERY_OUTPUT requested=${typeName(wantedOut)} accepted=$accepted actualBefore=${typeName(actualOut)}")
-                }
+            if (!inputOk && wantedIn != null) {
+                val accepted = rec?.setPreferredDevice(wantedIn)
+                logEvent("RECOVERY_INPUT_LEGACY requested=${typeName(wantedIn)} accepted=$accepted actualBefore=${actualIn?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
+            }
+            if (recoveryEnabled && playback && !outputOk && wantedOut != null) {
+                val accepted = track?.setPreferredDevice(wantedOut)
+                logEvent("RECOVERY_OUTPUT requested=${typeName(wantedOut)} accepted=$accepted actualBefore=${actualOut?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
             }
             if (!inputOk || !outputOk) {
-                status.text = "ROUTING • wejście=" + (actualIn?.let { typeName(it) } ?: "NIEZNANE") + " • wyjście=" + (actualOut?.let { typeName(it) } ?: "NIEZNANE") + if (recoveryEnabled) " • odzyskiwanie aktywne" else " • tylko obserwacja"
+                status.text = "ROUTING • wejście=" + (actualIn?.let { typeName(it) } ?: "NIEZNANE") + " • wyjście=" + (actualOut?.let { typeName(it) } ?: "NIEZNANE") + if (recoveryEnabled) " • odzyskiwanie wyjścia aktywne" else " • ponawianie wejścia aktywne"
             } else {
-                status.text = "ROUTING OK • wejście i wyjście zgodne z żądaniem"
+                status.text = "ROUTING OK/UNKNOWN • wejście i wyjście bez potwierdzonej rozbieżności"
             }
             handler.postDelayed(this, 1000)
-        }
-    }
-
-    private val btProfileListener = object : BluetoothProfile.ServiceListener {
-        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-            when (profile) {
-                BluetoothProfile.HEADSET -> btHeadset = proxy as? BluetoothHeadset
-                BluetoothProfile.A2DP -> btA2dp = proxy as? BluetoothA2dp
-                else -> if (Build.VERSION.SDK_INT >= 33 && profile == 22) btLeAudio = proxy
-            }
-            btProfileStates[profile] = "PROXY_CONNECTED"
-            logEvent("BT_PROFILE_PROXY_CONNECTED profile=${profileName(profile)}")
-        }
-        override fun onServiceDisconnected(profile: Int) {
-            btProfileStates[profile] = "PROXY_DISCONNECTED"
-            logEvent("BT_PROFILE_PROXY_DISCONNECTED profile=${profileName(profile)}")
         }
     }
 
