@@ -9,8 +9,8 @@ android {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 43
-        versionName = "0.7.0-bt-audio-routing"
+        versionCode = 44
+        versionName = "0.8.0-sdr-waterfall-palette"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
