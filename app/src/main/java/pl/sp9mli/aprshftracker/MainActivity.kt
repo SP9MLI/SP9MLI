@@ -776,6 +776,8 @@ class MainActivity : ComponentActivity() {
 
     private class WaterfallView(c:Context):View(c) {
         private val size=4096
+        // 75% overlap: after the first window, emit a new FFT row every 1024 samples (64 ms at 16 kHz).
+        private val hopSize=size/4
         private val samples=ShortArray(size)
         private var filled=0
         private val rows=Array(180){FloatArray(512)}
@@ -792,7 +794,12 @@ class MainActivity : ComponentActivity() {
             while(offset<n) {
                 val take=min(size-filled,n-offset)
                 data.copyInto(samples,filled,offset,offset+take);filled+=take;offset+=take
-                if(filled==size){calculateRow();filled=0}
+                if(filled==size){
+                    calculateRow()
+                    // Keep the newest 3072 samples; the next FFT window advances by 1024 samples.
+                    System.arraycopy(samples,hopSize,samples,0,size-hopSize)
+                    filled=size-hopSize
+                }
             }
         }
         private fun calculateRow() {
