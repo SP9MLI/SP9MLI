@@ -40,6 +40,26 @@ class MainActivity : ComponentActivity() {
     private var btHeadset: BluetoothHeadset? = null
     private var btA2dp: BluetoothA2dp? = null
     private var btLeAudio: BluetoothProfile? = null
+    private val btProfileListener = object : BluetoothProfile.ServiceListener {
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            when (profile) {
+                BluetoothProfile.HEADSET -> btHeadset = proxy as? BluetoothHeadset
+                BluetoothProfile.A2DP -> btA2dp = proxy as? BluetoothA2dp
+                22 -> btLeAudio = proxy
+            }
+            btProfileStates[profile] = "CONNECTED"
+            logEvent("BT_PROFILE_CONNECTED profile=$profile")
+        }
+        override fun onServiceDisconnected(profile: Int) {
+            when (profile) {
+                BluetoothProfile.HEADSET -> btHeadset = null
+                BluetoothProfile.A2DP -> btA2dp = null
+                22 -> btLeAudio = null
+            }
+            btProfileStates[profile] = "DISCONNECTED"
+            logEvent("BT_PROFILE_DISCONNECTED profile=$profile")
+        }
+    }
     private val btProfileStates = mutableMapOf<Int, String>()
     private val classicFound = linkedMapOf<String, String>()
     private val bleFound = linkedMapOf<String, String>()
