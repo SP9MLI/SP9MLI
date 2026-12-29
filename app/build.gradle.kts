@@ -9,8 +9,8 @@ android {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 48
-        versionName = "0.9.3-waterfall-range-slider"
+        versionCode = 49
+        versionName = "0.9.4-pcm-input-diagnostics"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
