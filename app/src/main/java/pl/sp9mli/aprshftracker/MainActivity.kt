@@ -409,9 +409,18 @@ class MainActivity : ComponentActivity() {
         root.addView(waterfallGainSlider, LinearLayout.LayoutParams(-1, dp(58)).apply { leftMargin = dp(8); rightMargin = dp(8) })
         root.addView(label("CZĘSTOTLIWOŚĆ RADIA – CAT / Bluetooth SPP", 14f))
         frequencyLabel = label("Częstotliwość: brak połączenia", 20f)
+        root.addView(label("JAKOŚĆ ŁĄCZA AUDIO BLUETOOTH (ciągłość PCM)", 12f))
+        btQualityLabel = label("Bluetooth audio: oczekiwanie na strumień", 12f)
+        btQualityBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = 0 }
+        root.addView(btQualityBar, LinearLayout.LayoutParams(-1, dp(12)).apply { leftMargin = dp(8); rightMargin = dp(8) })
+        root.addView(btQualityLabel)
         root.addView(frequencyLabel)
         catDeviceSpinner = Spinner(this)
         root.addView(catDeviceSpinner)
+        catDeviceSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { saveSettings() }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
         button("ODŚWIEŻ SPAROWANE RADIA CAT") { refreshCatDevices() }
         button("POŁĄCZ / ROZŁĄCZ CAT") { if (catRunning) disconnectCat() else connectCat() }
         root.addView(label("Odczyt częstotliwości przez Bluetooth SPP (CAT Kenwood: FA;). Nie wpływa na tor audio.", 12f))
@@ -594,6 +603,22 @@ class MainActivity : ComponentActivity() {
         waterfallSpeed = prefs.getFloat("waterfallSpeed", 0.5f).coerceIn(0.1f, 1.0f)
         logEvent("SETTINGS_LOADED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb inputId=${prefs.getInt("inputId", -1)} outputId=${prefs.getInt("outputId", -1)}")
     }
+    private fun updateBluetoothQualityUi() {
+        if (!::btQualityBar.isInitialized || !::btQualityLabel.isInitialized) return
+        if (!btAudioInputActive) {
+            btQualityBar.progress = 0
+            btQualityLabel.text = "Bluetooth audio: nieaktywne (brak wejścia SCO/HFP)"
+            return
+        }
+        val age = if (btLastGoodReadAt == 0L) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtime() - btLastGoodReadAt
+        val score = when { age > 1800 -> 0; age > 900 -> min(btAudioQuality, 25); age > 450 -> min(btAudioQuality, 60); else -> btAudioQuality }
+        btQualityBar.progress = score
+        val color = when { score >= 75 -> android.graphics.Color.rgb(35, 165, 85); score >= 45 -> android.graphics.Color.rgb(220, 165, 35); else -> android.graphics.Color.rgb(210, 55, 55) }
+        if (Build.VERSION.SDK_INT >= 21) btQualityBar.progressTintList = android.content.res.ColorStateList.valueOf(color)
+        btQualityLabel.setTextColor(color)
+        btQualityLabel.text = if (score < 45) "⚠ Audio link unstable • jakość strumienia PCM: $score%" else "Bluetooth audio • jakość strumienia PCM: $score%"
+    }
+
     private fun saveSettings() {
         prefs.edit()
             .putInt("inputId", inputs.getOrNull(inputSpinner.selectedItemPosition)?.id ?: -1)
@@ -707,6 +732,12 @@ class MainActivity : ComponentActivity() {
         val preferred=rec.setPreferredDevice(input)
         logEvent("RECORDER_PREFERRED_DEVICE session=$session requested=${typeName(input)} accepted=$preferred")
         rate=r
+        btAudioInputActive = input.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        btAudioQuality = 0
+        btLastGoodReadAt = 0L
+        handler.removeCallbacks(btQualityTicker)
+        if (btAudioInputActive) handler.post(btQualityTicker)
+        updateBluetoothQualityUi()
         try {
             if(session != sessionId) { rec.release(); logEvent("RECORDER_RELEASE stale-before-start session=$session"); return }
             recorder=rec
@@ -755,6 +786,12 @@ class MainActivity : ComponentActivity() {
             if(duration>250 || n<=0 || readNumber==1L || readNumber%50L==0L)
                 logEvent("READ_RESULT session=$session seq=$readNumber n=$n durationMs=$duration totalBefore=$total state=${activeRecorder.state}/${activeRecorder.recordingState} route=${activeRecorder.routedDevice?.let { typeName(it) } ?: "null"}")
             if(n>0) {
+                if (btAudioInputActive) {
+                    val readScore = when { duration <= 180 -> 100; duration <= 350 -> 85; duration <= 700 -> 55; else -> 25 }
+                    btAudioQuality = if (btAudioQuality == 0) readScore else (btAudioQuality * 0.75f + readScore * 0.25f).roundToInt()
+                    btLastGoodReadAt = readEnd
+                    handler.post { updateBluetoothQualityUi() }
+                }
                 total+=n; totalSamples=total
                 val pcm=chunk.copyOf(n)
                 var sum=0.0; var peak=0; var minSample=Short.MAX_VALUE.toInt(); var maxSample=Short.MIN_VALUE.toInt(); var nonZero=0
@@ -776,6 +813,7 @@ class MainActivity : ComponentActivity() {
                 if(total==n.toLong() || total % 8192L < n) logEvent("CAPTURE session=$session samples=$total read=$n rate=$rate format=PCM16 recorder=${activeRecorder.state}/${activeRecorder.recordingState}")
                 runOnUiThread { levels.text="Próbki: $total  RMS: $rms  PEAK: $peak  " + "%.1f".format(java.util.Locale.US,db) + " dBFS\nPCM MIN: $minSample  MAX: $maxSample  NIEZEROWE: $nonZero/$n\nWEJŚCIE: ${routed?.let { typeName(it) } ?: "NULL"}  PREFERRED: ${preferred?.let { typeName(it) } ?: "NULL"}" }
             } else if(n<0) {
+                if (btAudioInputActive) { btAudioQuality = 0; handler.post { updateBluetoothQualityUi() } }
                 logEvent("READ_ERROR session=$session code=$n state=${activeRecorder.state} recordingState=${activeRecorder.recordingState}")
                 break
             }
@@ -900,6 +938,9 @@ class MainActivity : ComponentActivity() {
         pendingScoOutput = null
         scoRequestedSession = 0L
         running=false
+        btAudioInputActive = false
+        handler.removeCallbacks(btQualityTicker)
+        updateBluetoothQualityUi()
         routeWatchActive=false; handler.removeCallbacks(routeWatch)
         try{recorder?.stop()}catch(_:Exception){}
         try{recorder?.release()}catch(_:Exception){}
