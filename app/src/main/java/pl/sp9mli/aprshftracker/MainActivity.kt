@@ -165,6 +165,8 @@ class MainActivity : ComponentActivity() {
     }
     private var rate = 12000
     private var maxHz = 4000
+    private var minHz = 0
+    private var waterfallSpeed = 1.0f
     private var playbackGain = 20
     private var waterfallGainDb = 0
     private var selectedOutputId: Int = -1
@@ -339,43 +341,36 @@ class MainActivity : ComponentActivity() {
             requestPermission()
         }
         button("STOP AUDIO") { stopCapture() }
-        root.addView(label("SZEROKOŚĆ WODOSKADU (0–5000 Hz)", 14f))
-        val rangeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
-        rangeField = EditText(this).apply { setText(prefs.getInt("maxHz", 4000).coerceIn(0, 5000).toString()); inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true) }
-        rangeRow.addView(rangeField, LinearLayout.LayoutParams(0, dp(52), 1f))
-        val rangeSliderLabel = label("Zakres: 0–${maxHz} Hz", 12f)
-        val rangeSlider = SeekBar(this).apply {
-            max = 5000
-            progress = maxHz.coerceIn(0, 5000)
+        root.addView(label("ZAKRES WIDMA WODOSKADU", 14f))
+        val bandLabel = label("${minHz}–${maxHz} Hz", 13f)
+        root.addView(bandLabel)
+        val bandRange = BandRangeView(this, minHz, maxHz) { low, high ->
+            minHz = low; maxHz = high
+            waterfall.minHz = low; waterfall.maxHz = high
+            bandLabel.text = "${low}–${high} Hz"
+            waterfall.invalidate()
         }
-        rangeSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        root.addView(bandRange, LinearLayout.LayoutParams(-1, dp(64)))
+        root.addView(label("Przesuwaj duże uchwyty: lewy ustawia początek, prawy koniec pasma. To wyłącznie zoom wodospadu — audio pozostaje bez zmian.", 12f))
+        root.addView(label("PRĘDKOŚĆ WODOSKADU", 14f))
+        val speedLabel = label("Prędkość: ${waterfallSpeed}×", 12f)
+        root.addView(speedLabel)
+        val speedValues = listOf(0.5f, 1.0f, 1.5f, 2.0f, 4.0f)
+        val speedSlider = SeekBar(this).apply { max = speedValues.lastIndex; progress = speedValues.indexOf(waterfallSpeed).takeIf { it >= 0 } ?: 1 }
+        speedSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                maxHz = progress
-                rangeField.setText(progress.toString())
-                rangeSliderLabel.text = "Zakres: 0–${progress} Hz"
-                waterfall.maxHz = progress
-                waterfall.invalidate()
+                waterfallSpeed = speedValues[progress]
+                waterfall.speedMultiplier = waterfallSpeed
+                speedLabel.text = "Prędkość: ${waterfallSpeed}×"
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
-        rangeRow.addView(Button(this).apply { text="USTAW"; setOnClickListener {
-            val value = rangeField.text.toString().toIntOrNull()
-            if (value == null || value !in 0..5000) Toast.makeText(this@MainActivity, "Zakres musi być od 0 do 5000 Hz", Toast.LENGTH_SHORT).show()
-            else {
-                maxHz = value
-                rangeSlider.progress = value
-                rangeSliderLabel.text = "Zakres: 0–${value} Hz"
-                waterfall.maxHz = value
-                waterfall.invalidate()
-            }
-        } })
-        root.addView(rangeRow)
-        root.addView(rangeSliderLabel)
-        root.addView(rangeSlider)
-        root.addView(label("Suwak i pole ręczne ustawiają górną granicę widma: od 0 do 5000 Hz. Nie zmieniają próbek wejściowych.", 12f))
+        root.addView(speedSlider)
         waterfall = WaterfallView(this)
+        waterfall.minHz = minHz
         waterfall.maxHz = maxHz
+        waterfall.speedMultiplier = waterfallSpeed
         waterfall.gainDb = waterfallGainDb
         root.addView(waterfall, LinearLayout.LayoutParams(-1, dp(300)))
         root.addView(label("WZMOCNIENIE WODOSPADU", 14f))
@@ -557,6 +552,8 @@ class MainActivity : ComponentActivity() {
         playbackGain = prefs.getInt("gain", 20).coerceIn(1, 40)
         recoveryEnabled = prefs.getBoolean("recovery", false)
         waterfallGainDb = prefs.getInt("waterfallGainDb", 0).coerceIn(0, 40)
+        minHz = prefs.getInt("minHz", 0).coerceIn(0, 4999)
+        waterfallSpeed = prefs.getFloat("waterfallSpeed", 1.0f).coerceIn(0.5f, 4.0f)
         logEvent("SETTINGS_LOADED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb inputId=${prefs.getInt("inputId", -1)} outputId=${prefs.getInt("outputId", -1)}")
     }
     private fun saveSettings() {
@@ -570,6 +567,8 @@ class MainActivity : ComponentActivity() {
             .putInt("gain", playbackGain)
             .putBoolean("recovery", recoveryEnabled)
             .putInt("waterfallGainDb", waterfallGainDb)
+            .putInt("minHz", minHz.coerceIn(0, maxHz - 1))
+            .putFloat("waterfallSpeed", waterfallSpeed)
             .apply()
         logEvent("SETTINGS_SAVED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb")
     }
@@ -810,9 +809,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private class WaterfallView(c:Context):View(c) {
-        private val size=4096
+        private val size=8192
         // 75% overlap: after the first window, emit a new FFT row every 1024 samples (64 ms at 16 kHz).
-        private val hopSize=size/4
+        @Volatile var speedMultiplier=1.0f
+        private val hopSize: Int get() = (size / 4f / speedMultiplier.coerceIn(0.5f, 4.0f)).toInt().coerceAtLeast(128)
         private val samples=ShortArray(size)
         private var filled=0
         private val rows=Array(180){FloatArray(512)}
@@ -821,6 +821,7 @@ class MainActivity : ComponentActivity() {
         private val paint=android.graphics.Paint().apply{isAntiAlias=false}
         private val bg=android.graphics.Paint().apply{color=android.graphics.Color.BLACK}
         var sampleRate=48000
+        var minHz=0
         var maxHz=4000
         var gainDb=0
         fun clear(){synchronized(lock){rowCount=0;filled=0;rows.forEach{it.fill(0f)}};postInvalidate()}
@@ -847,15 +848,21 @@ class MainActivity : ComponentActivity() {
                 while(base<size){var wr=1.0;var wi=0.0;for(k in 0 until len/2){val u=base+k;val v=u+len/2;val tr=wr*re[v]-wi*im[v];val ti=wr*im[v]+wi*re[v];re[v]=re[u]-tr;im[v]=im[u]-ti;re[u]+=tr;im[u]+=ti;val nw=wr*wr0-wi*wi0;wi=wr*wi0+wi*wr0;wr=nw};base+=len}
                 len=len shl 1
             }
-            val bins=FloatArray(512);val maxBin=(maxHz.toDouble()*size/sampleRate).toInt().coerceIn(1,size/2)
-            for(x in bins.indices){val bin=(x.toDouble()/(bins.size-1)*maxBin).toInt().coerceIn(1,size/2-1);val mag=hypot(re[bin],im[bin])*2/size;bins[x]=((20*log10(max(mag,1e-7))+90+gainDb)/65).toFloat().coerceIn(0f,1f)}
+            val bins=FloatArray(512)
+            val lowBin=(minHz.toDouble()*size/sampleRate).toInt().coerceIn(0,size/2-1)
+            val highBin=(maxHz.toDouble()*size/sampleRate).toInt().coerceIn(lowBin+1,size/2-1)
+            for(x in bins.indices){
+                val bin=(lowBin + x.toDouble()/(bins.size-1)*(highBin-lowBin)).toInt().coerceIn(1,size/2-1)
+                val mag=hypot(re[bin],im[bin])*2/size
+                bins[x]=((20*log10(max(mag,1e-7))+90+gainDb)/65).toFloat().coerceIn(0f,1f)
+            }
             synchronized(lock){for(r in rows.size-1 downTo 1)rows[r]=rows[r-1].copyOf();rows[0]=bins;rowCount=min(rowCount+1,rows.size)}
             postInvalidate()
         }
         override fun onDraw(canvas:android.graphics.Canvas){super.onDraw(canvas);canvas.drawRect(0f,0f,width.toFloat(),height.toFloat(),bg);val cw=width.toFloat()/512;val rh=height.toFloat()/rows.size
             synchronized(lock){for(r in 0 until rowCount)for(x in 0 until 512){paint.color=heat(rows[r][x]);canvas.drawRect(x*cw,r*rh,(x+1)*cw+1,(r+1)*rh+1,paint)}}
             paint.color=android.graphics.Color.WHITE;paint.textSize=12*resources.displayMetrics.scaledDensity
-            canvas.drawText("0 Hz",8f,height-8f,paint);canvas.drawText("${maxHz/2} Hz",width/2f-25,height-8f,paint);canvas.drawText("$maxHz Hz",width-65f,height-8f,paint)
+            canvas.drawText("${minHz} Hz",8f,height-8f,paint);canvas.drawText("${(minHz+maxHz)/2} Hz",width/2f-25,height-8f,paint);canvas.drawText("$maxHz Hz",width-65f,height-8f,paint)
         }
         // SDR-style waterfall palette: deep blue -> blue -> cyan -> yellow.
         private fun heat(v:Float):Int {
@@ -876,4 +883,45 @@ class MainActivity : ComponentActivity() {
             return android.graphics.Color.rgb(channel(1),channel(2),channel(3))
         }
     }
+    private class BandRangeView(context: Context, initialLow: Int, initialHigh: Int, private val changed: (Int, Int) -> Unit) : View(context) {
+        private val density = resources.displayMetrics.density
+        private val trackPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.LTGRAY; strokeWidth = 6f * density; strokeCap = android.graphics.Paint.Cap.ROUND }
+        private val activePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 150, 136); strokeWidth = 7f * density; strokeCap = android.graphics.Paint.Cap.ROUND }
+        private val handlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 150, 136) }
+        private var low = initialLow.coerceIn(0, 4998)
+        private var high = initialHigh.coerceIn(low + 1, 5000)
+        private var activeHandle = 0
+        private val radius = 15f * density
+        private val hitRadius = 34f * density
+        private fun xFor(value: Int): Float = paddingLeft + (width - paddingLeft - paddingRight).toFloat() * value / 5000f
+        private fun valueFor(x: Float): Int = (((x - paddingLeft) / (width - paddingLeft - paddingRight).toFloat().coerceAtLeast(1f)) * 5000f).toInt().coerceIn(0, 5000)
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            super.onDraw(canvas); val y = height / 2f
+            canvas.drawLine(xFor(0), y, xFor(5000), y, trackPaint)
+            canvas.drawLine(xFor(low), y, xFor(high), y, activePaint)
+            canvas.drawCircle(xFor(low), y, radius, handlePaint); canvas.drawCircle(xFor(high), y, radius, handlePaint)
+            val outline = android.graphics.Paint(handlePaint).apply { color = android.graphics.Color.WHITE; style = android.graphics.Paint.Style.STROKE; strokeWidth = 2f * density }
+            canvas.drawCircle(xFor(low), y, radius, outline); canvas.drawCircle(xFor(high), y, radius, outline)
+        }
+        override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+            when (event.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> {
+                    val lx=xFor(low); val hx=xFor(high)
+                    activeHandle = if (kotlin.math.abs(event.x-lx) <= kotlin.math.abs(event.x-hx)) 0 else 1
+                    if (kotlin.math.abs(event.x-if(activeHandle==0) lx else hx) > hitRadius) activeHandle = if(event.x < (lx+hx)/2f) 0 else 1
+                    parent?.requestDisallowInterceptTouchEvent(true); updateFromTouch(event.x); return true
+                }
+                android.view.MotionEvent.ACTION_MOVE -> { updateFromTouch(event.x); return true }
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> { updateFromTouch(event.x); parent?.requestDisallowInterceptTouchEvent(false); performClick(); return true }
+            }
+            return true
+        }
+        private fun updateFromTouch(x: Float) {
+            val value=valueFor(x)
+            if(activeHandle==0) low=value.coerceAtMost(high-1) else high=value.coerceAtLeast(low+1)
+            changed(low,high); invalidate()
+        }
+        override fun performClick(): Boolean { super.performClick(); return true }
+    }
+
 }
