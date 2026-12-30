@@ -288,6 +288,7 @@ class MainActivity : ComponentActivity() {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (inputs.isNotEmpty()) {
                     logEvent("INPUT_SELECTION_CHANGED requested=" + typeName(inputs[position]))
+                    saveSettings()
                     if (running) status.text = "Zmieniono wejście. Zatrzymaj i uruchom audio ponownie, aby przełączyć źródło."
                 }
             }
@@ -300,30 +301,21 @@ class MainActivity : ComponentActivity() {
                 if (outputs.isNotEmpty()) {
                     val selected = outputs[position]
                     logEvent("OUTPUT_SELECTION_CHANGED requested=" + typeName(selected))
+                    saveSettings()
                     if (running && playback) applyOutputRoute(selected)
                 }
             }
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
-        root.addView(label("TRYB NADZORU ROUTINGU", 14f))
-        routingMode = Spinner(this)
-        routingMode.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("PASYWNY – tylko obserwacja", "AUTO RECOVERY – próba przywrócenia"))
-        routingMode.setSelection(if (recoveryEnabled) 1 else 0)
-        recoveryEnabled = routingMode.selectedItemPosition == 1
-        routingMode.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                recoveryEnabled = position == 1
-                logEvent("ROUTING_MODE_CHANGED recovery=$recoveryEnabled")
-            }
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-        }
-        root.addView(routingMode)
+        recoveryEnabled = true
+        root.addView(label("NADZÓR ROUTINGU: AUTO RECOVERY – ZAWSZE AKTYWNY", 13f))
         monitor = CheckBox(this).apply { text = "ODSŁUCH NA GŁOŚNIKU"; isChecked = prefs.getBoolean("playback", false) }
         playback = monitor.isChecked
         root.addView(monitor)
         monitor.setOnCheckedChangeListener { _, checked ->
             playback = checked
             if (running) updatePlaybackRoute()
+            saveSettings()
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
         }
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
@@ -340,7 +332,6 @@ class MainActivity : ComponentActivity() {
                 .setNeutralButton("UDOSTĘPNIJ LOG") { _, _ -> exportLog.launch("FX4CR-AudioLab-diagnostics.txt") }
                 .show()
         }
-        button("ZAPISZ USTAWIENIA") { saveSettings(); Toast.makeText(this, "Ustawienia zapisane", Toast.LENGTH_SHORT).show() }
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
         root.addView(status); root.addView(levels)
@@ -359,15 +350,16 @@ class MainActivity : ComponentActivity() {
             waterfall.minHz = low; waterfall.maxHz = high
             bandLabel.text = "${low}–${high} Hz"
             waterfall.invalidate()
+            saveSettings()
         }
-        root.addView(bandRange, LinearLayout.LayoutParams(-1, dp(76)))
+        root.addView(bandRange, LinearLayout.LayoutParams(-1, dp(76)).apply { leftMargin = dp(8); rightMargin = dp(8) })
         root.addView(label("Przesuwaj duże uchwyty: lewy ustawia początek, prawy koniec pasma. To wyłącznie zoom wodospadu — audio pozostaje bez zmian.", 12f))
         root.addView(label("PRĘDKOŚĆ WODOSKADU", 14f))
         val speedLabel = label("Prędkość: %.2f×".format(Locale.US, waterfallSpeed), 12f)
         root.addView(speedLabel)
         val speedSlider = SeekBar(this).apply {
-            max = 80
-            progress = ((waterfallSpeed - 0.5f) * 100f).roundToInt().coerceIn(0, 80)
+            max = 90
+            progress = ((waterfallSpeed - 0.1f) * 100f).roundToInt().coerceIn(0, 90)
             minHeight = dp(18)
             thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(android.graphics.Color.rgb(0, 150, 136)); setSize(dp(34), dp(34)) }
             thumbOffset = dp(17)
@@ -375,14 +367,15 @@ class MainActivity : ComponentActivity() {
         }
         speedSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                waterfallSpeed = 0.5f + progress / 100f
+                waterfallSpeed = 0.1f + progress / 100f
                 waterfall.speedMultiplier = waterfallSpeed
                 speedLabel.text = "Prędkość: %.2f×".format(Locale.US, waterfallSpeed)
+                if (fromUser) saveSettings()
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
-        root.addView(speedSlider, LinearLayout.LayoutParams(-1, dp(58)))
+        root.addView(speedSlider, LinearLayout.LayoutParams(-1, dp(58)).apply { leftMargin = dp(8); rightMargin = dp(8) })
         waterfall = WaterfallView(this)
         waterfall.minHz = minHz
         waterfall.maxHz = maxHz
@@ -402,6 +395,7 @@ class MainActivity : ComponentActivity() {
                 waterfall.gainDb = progress
                 waterfallGainLabel.text = "Wzmocnienie: +${progress} dB"
                 waterfall.invalidate()
+                if (fromUser) saveSettings()
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
@@ -412,7 +406,7 @@ class MainActivity : ComponentActivity() {
             thumbOffset = dp(17)
             setPadding(dp(17), dp(14), dp(17), dp(14))
         }
-        root.addView(waterfallGainSlider, LinearLayout.LayoutParams(-1, dp(58)))
+        root.addView(waterfallGainSlider, LinearLayout.LayoutParams(-1, dp(58)).apply { leftMargin = dp(8); rightMargin = dp(8) })
         root.addView(label("CZĘSTOTLIWOŚĆ RADIA – CAT / Bluetooth SPP", 14f))
         frequencyLabel = label("Częstotliwość: brak połączenia", 20f)
         root.addView(frequencyLabel)
