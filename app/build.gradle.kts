@@ -9,8 +9,8 @@ android {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 53
-        versionName = "0.9.8-waterfall-controls"
+        versionCode = 54
+        versionName = "0.9.9-adaptive-waterfall"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
