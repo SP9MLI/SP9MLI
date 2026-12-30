@@ -360,7 +360,7 @@ class MainActivity : ComponentActivity() {
             bandLabel.text = "${low}–${high} Hz"
             waterfall.invalidate()
         }
-        root.addView(bandRange, LinearLayout.LayoutParams(-1, dp(64)))
+        root.addView(bandRange, LinearLayout.LayoutParams(-1, dp(76)))
         root.addView(label("Przesuwaj duże uchwyty: lewy ustawia początek, prawy koniec pasma. To wyłącznie zoom wodospadu — audio pozostaje bez zmian.", 12f))
         root.addView(label("PRĘDKOŚĆ WODOSKADU", 14f))
         val speedLabel = label("Prędkość: %.2f×".format(Locale.US, waterfallSpeed), 12f)
@@ -802,6 +802,85 @@ class MainActivity : ComponentActivity() {
             logEvent("PLAYBACK_THREAD_EXIT")
         }.apply { name="FX4CR-Playback"; start() }
     }
+    @Suppress("MissingPermission")
+    private fun refreshCatDevices() {
+        if (Build.VERSION.SDK_INT >= 31 && ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            frequencyLabel.text = "Wymagane uprawnienie Bluetooth – zaakceptuj dostęp do urządzeń."
+            return
+        }
+        val devices = try { btAdapter?.bondedDevices?.toList()?.sortedBy { it.name ?: it.address } ?: emptyList() } catch (_: Exception) { emptyList() }
+        pairedCatDevices = devices
+        val names = devices.map { (it.name ?: "Urządzenie") + " • " + it.address }
+        catDeviceSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names.ifEmpty { listOf("Brak sparowanych urządzeń") })
+        val saved = prefs.getString("catDeviceAddress", null)
+        val selected = devices.indexOfFirst { it.address == saved }
+        if (selected >= 0) catDeviceSpinner.setSelection(selected)
+        logEvent("CAT_PAIRED_DEVICES count=" + devices.size)
+    }
+
+    @Suppress("MissingPermission")
+    private fun connectCat() {
+        if (Build.VERSION.SDK_INT >= 31 && ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            frequencyLabel.text = "Brak uprawnienia BLUETOOTH_CONNECT. Najpierw zaakceptuj dostęp Bluetooth."
+            return
+        }
+        val device = pairedCatDevices.getOrNull(catDeviceSpinner.selectedItemPosition)
+        if (device == null) { frequencyLabel.text = "Nie wybrano sparowanego radia CAT."; return }
+        disconnectCat()
+        prefs.edit().putString("catDeviceAddress", device.address).apply()
+        frequencyLabel.text = "Łączenie CAT z " + (device.name ?: device.address) + "…"
+        catRunning = true
+        catThread = Thread {
+            var socket: BluetoothSocket? = null
+            try {
+                socket = device.createRfcommSocketToServiceRecord(catSppUuid)
+                socket.connect()
+                catSocket = socket
+                logEvent("CAT_CONNECTED name=" + device.name + " address=" + device.address)
+                runOnUiThread { frequencyLabel.text = "CAT połączony – oczekiwanie na częstotliwość…" }
+                val input = socket.inputStream
+                val output = socket.outputStream
+                while (catRunning && !Thread.currentThread().isInterrupted) {
+                    output.write("FA;".toByteArray(Charsets.US_ASCII)); output.flush()
+                    val response = StringBuilder()
+                    val deadline = android.os.SystemClock.elapsedRealtime() + 1200
+                    while (catRunning && android.os.SystemClock.elapsedRealtime() < deadline) {
+                        if (input.available() > 0) {
+                            val ch = input.read()
+                            if (ch < 0 || ch == 59) break
+                            val c = ch.toChar()
+                            if (c.isDigit() || c == 'F' || c == 'A') response.append(c)
+                        } else Thread.sleep(15)
+                    }
+                    val raw = response.toString()
+                    val digits = raw.removePrefix("FA").filter { it.isDigit() }
+                    if (digits.length >= 9) {
+                        val hz = digits.toLongOrNull()
+                        if (hz != null) {
+                            runOnUiThread { frequencyLabel.text = "%.6f MHz".format(Locale.US, hz / 1_000_000.0) }
+                            logEvent("CAT_FREQUENCY raw=" + raw + " hz=" + hz)
+                        }
+                    } else if (raw.isNotEmpty()) logEvent("CAT_UNPARSED response=" + raw)
+                    Thread.sleep(850)
+                }
+            } catch (e: Exception) {
+                logEvent("CAT_ERROR " + e.javaClass.simpleName + ": " + e.message)
+                runOnUiThread { frequencyLabel.text = "CAT: " + (e.message ?: "błąd połączenia") }
+            } finally {
+                try { socket?.close() } catch (_: Exception) {}
+                catSocket = null; catRunning = false
+                runOnUiThread { if (frequencyLabel.text.startsWith("CAT połączony") || frequencyLabel.text.startsWith("Łączenie")) frequencyLabel.text = "CAT rozłączony" }
+                logEvent("CAT_DISCONNECTED")
+            }
+        }.apply { name = "FX4CR-CAT"; start() }
+    }
+
+    private fun disconnectCat() {
+        catRunning = false
+        try { catSocket?.close() } catch (_: Exception) {}
+        catSocket = null; catThread?.interrupt(); catThread = null
+        if (::frequencyLabel.isInitialized) frequencyLabel.text = "CAT rozłączony"
+    }
     private fun stopCapture() {
         val stoppingSession=sessionId
         sessionId++
@@ -829,6 +908,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onPause(){super.onPause()}
     override fun onDestroy(){
+        disconnectCat()
         stopFullBluetoothScan()
         stopCapture()
         try { audioManager.unregisterAudioDeviceCallback(deviceCallback) } catch (_:Exception) {}
@@ -1042,8 +1122,8 @@ class MainActivity : ComponentActivity() {
         private var low = initialLow.coerceIn(0, 4998)
         private var high = initialHigh.coerceIn(low + 1, 5000)
         private var activeHandle = 0
-        private val radius = 15f * density
-        private val hitRadius = 34f * density
+        private val radius = 23f * density
+        private val hitRadius = 48f * density
         private fun xFor(value: Int): Float = paddingLeft + (width - paddingLeft - paddingRight).toFloat() * value / 5000f
         private fun valueFor(x: Float): Int = (((x - paddingLeft) / (width - paddingLeft - paddingRight).toFloat().coerceAtLeast(1f)) * 5000f).toInt().coerceIn(0, 5000)
         override fun onDraw(canvas: android.graphics.Canvas) {
