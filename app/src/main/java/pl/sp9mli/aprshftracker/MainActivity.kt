@@ -9,6 +9,8 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.BluetoothHeadset
 import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothSocket
+import java.util.UUID
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -40,6 +42,13 @@ class MainActivity : ComponentActivity() {
     private var btHeadset: BluetoothHeadset? = null
     private var btA2dp: BluetoothA2dp? = null
     private var btLeAudio: BluetoothProfile? = null
+    private var catSocket: BluetoothSocket? = null
+    @Volatile private var catRunning = false
+    private var catThread: Thread? = null
+    private lateinit var catDeviceSpinner: Spinner
+    private lateinit var frequencyLabel: TextView
+    private var pairedCatDevices: List<BluetoothDevice> = emptyList()
+    private val catSppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val btProfileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
             when (profile) {
@@ -257,6 +266,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val scoFilter = IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(scoStateReceiver, scoFilter, Context.RECEIVER_NOT_EXPORTED)
         else @Suppress("DEPRECATION") registerReceiver(scoStateReceiver, scoFilter)
@@ -353,20 +363,26 @@ class MainActivity : ComponentActivity() {
         root.addView(bandRange, LinearLayout.LayoutParams(-1, dp(64)))
         root.addView(label("Przesuwaj duże uchwyty: lewy ustawia początek, prawy koniec pasma. To wyłącznie zoom wodospadu — audio pozostaje bez zmian.", 12f))
         root.addView(label("PRĘDKOŚĆ WODOSKADU", 14f))
-        val speedLabel = label("Prędkość: ${waterfallSpeed}×", 12f)
+        val speedLabel = label("Prędkość: %.2f×".format(Locale.US, waterfallSpeed), 12f)
         root.addView(speedLabel)
-        val speedValues = listOf(0.5f, 1.0f, 1.5f, 2.0f, 4.0f)
-        val speedSlider = SeekBar(this).apply { max = speedValues.lastIndex; progress = speedValues.indexOf(waterfallSpeed).takeIf { it >= 0 } ?: 1 }
+        val speedSlider = SeekBar(this).apply {
+            max = 80
+            progress = ((waterfallSpeed - 0.5f) * 100f).roundToInt().coerceIn(0, 80)
+            minHeight = dp(18)
+            thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(android.graphics.Color.rgb(0, 150, 136)); setSize(dp(34), dp(34)) }
+            thumbOffset = dp(17)
+            setPadding(dp(17), dp(14), dp(17), dp(14))
+        }
         speedSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                waterfallSpeed = speedValues[progress]
+                waterfallSpeed = 0.5f + progress / 100f
                 waterfall.speedMultiplier = waterfallSpeed
-                speedLabel.text = "Prędkość: ${waterfallSpeed}×"
+                speedLabel.text = "Prędkość: %.2f×".format(Locale.US, waterfallSpeed)
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
-        root.addView(speedSlider)
+        root.addView(speedSlider, LinearLayout.LayoutParams(-1, dp(58)))
         waterfall = WaterfallView(this)
         waterfall.minHz = minHz
         waterfall.maxHz = maxHz
@@ -553,7 +569,7 @@ class MainActivity : ComponentActivity() {
         recoveryEnabled = prefs.getBoolean("recovery", false)
         waterfallGainDb = prefs.getInt("waterfallGainDb", 0).coerceIn(0, 40)
         minHz = prefs.getInt("minHz", 0).coerceIn(0, 4999)
-        waterfallSpeed = prefs.getFloat("waterfallSpeed", 1.0f).coerceIn(0.5f, 4.0f)
+        waterfallSpeed = prefs.getFloat("waterfallSpeed", 1.0f).coerceIn(0.5f, 1.3f)
         logEvent("SETTINGS_LOADED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb inputId=${prefs.getInt("inputId", -1)} outputId=${prefs.getInt("outputId", -1)}")
     }
     private fun saveSettings() {
