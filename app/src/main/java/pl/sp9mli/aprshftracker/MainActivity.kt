@@ -809,71 +809,191 @@ class MainActivity : ComponentActivity() {
     }
 
     private class WaterfallView(c:Context):View(c) {
-        private val size=8192
-        // 75% overlap: after the first window, emit a new FFT row every 1024 samples (64 ms at 16 kHz).
+        // FFT size is selected from BOTH displayed bandwidth and scroll speed.
+        // Narrow zoom gets more frequency resolution; faster scrolling shortens
+        // the analysis window to improve time response.
         @Volatile var speedMultiplier=1.0f
-        private val hopSize: Int get() = (size / 4f / speedMultiplier.coerceIn(0.5f, 4.0f)).toInt().coerceAtLeast(128)
-        private val samples=ShortArray(size)
+            set(value) { field=value.coerceIn(0.5f,4.0f); resetAnalysis() }
+        @Volatile var sampleRate=16000
+        @Volatile var minHz=0
+            set(value) { field=value.coerceAtLeast(0); resetAnalysis() }
+        @Volatile var maxHz=4000
+            set(value) { field=value.coerceAtLeast(minHz+1); resetAnalysis() }
+        @Volatile var gainDb=0
+
+        private var activeSize=0
+        private var activeHop=0
+        private var samples=ShortArray(16384)
         private var filled=0
         private val rows=Array(180){FloatArray(512)}
         private var rowCount=0
         private val lock=Any()
         private val paint=android.graphics.Paint().apply{isAntiAlias=false}
         private val bg=android.graphics.Paint().apply{color=android.graphics.Color.BLACK}
-        var sampleRate=48000
-        var minHz=0
-        var maxHz=4000
-        var gainDb=0
-        fun clear(){synchronized(lock){rowCount=0;filled=0;rows.forEach{it.fill(0f)}};postInvalidate()}
+
+        private fun selectedFftSize(): Int {
+            val bandwidth=(maxHz-minHz).coerceAtLeast(1)
+            val resolutionDriven=when {
+                bandwidth<=500 -> 16384
+                bandwidth<=1000 -> 8192
+                bandwidth<=2000 -> 4096
+                else -> 2048
+            }
+            val speedAdjusted=(resolutionDriven/speedMultiplier).toInt().coerceAtLeast(1024)
+            var n=1024
+            while(n<speedAdjusted && n<16384) n=n shl 1
+            return n.coerceIn(1024,16384)
+        }
+
+        private fun resetAnalysis() {
+            synchronized(lock) {
+                activeSize=0
+                filled=0
+            }
+        }
+
+        private fun configureAnalysis() {
+            val newSize=selectedFftSize()
+            val newHop=(newSize/(4f*speedMultiplier.coerceIn(0.5f,4f))).toInt().coerceAtLeast(128)
+            if(newSize!=activeSize || newHop!=activeHop) {
+                activeSize=newSize
+                activeHop=newHop
+                samples=ShortArray(newSize)
+                filled=0
+            }
+        }
+
+        fun clear() {
+            synchronized(lock) {
+                rowCount=0
+                filled=0
+                rows.forEach{it.fill(0f)}
+            }
+            postInvalidate()
+        }
+
         fun addSamples(data:ShortArray,n:Int) {
-            var offset=0
-            while(offset<n) {
-                val take=min(size-filled,n-offset)
-                data.copyInto(samples,filled,offset,offset+take);filled+=take;offset+=take
-                if(filled==size){
-                    calculateRow()
-                    // Keep the newest 3072 samples; the next FFT window advances by 1024 samples.
-                    System.arraycopy(samples,hopSize,samples,0,size-hopSize)
-                    filled=size-hopSize
+            synchronized(lock) {
+                configureAnalysis()
+                var offset=0
+                while(offset<n) {
+                    val take=min(activeSize-filled,n-offset)
+                    data.copyInto(samples,filled,offset,offset+take)
+                    filled+=take
+                    offset+=take
+                    if(filled==activeSize) {
+                        calculateRow()
+                        val remaining=activeSize-activeHop
+                        if(remaining>0) System.arraycopy(samples,activeHop,samples,0,remaining)
+                        filled=remaining
+                    }
                 }
             }
         }
+
         private fun calculateRow() {
-            val re=DoubleArray(size);val im=DoubleArray(size)
-            for(i in 0 until size){val w=0.5-0.5*cos(2*PI*i/(size-1));re[i]=samples[i]/32768.0*w}
+            val size=activeSize
+            val re=DoubleArray(size)
+            val im=DoubleArray(size)
+            for(i in 0 until size) {
+                val window=0.5-0.5*cos(2*PI*i/(size-1))
+                re[i]=samples[i]/32768.0*window
+            }
             var j=0
-            for(i in 1 until size){var bit=size shr 1;while(j and bit!=0){j=j xor bit;bit=bit shr 1};j=j xor bit;if(i<j){val t=re[i];re[i]=re[j];re[j]=t}}
+            for(i in 1 until size) {
+                var bit=size shr 1
+                while(j and bit!=0) { j=j xor bit; bit=bit shr 1 }
+                j=j xor bit
+                if(i<j) { val t=re[i]; re[i]=re[j]; re[j]=t }
+            }
             var len=2
-            while(len<=size){val angle=-2*PI/len;val wr0=cos(angle);val wi0=sin(angle);var base=0
-                while(base<size){var wr=1.0;var wi=0.0;for(k in 0 until len/2){val u=base+k;val v=u+len/2;val tr=wr*re[v]-wi*im[v];val ti=wr*im[v]+wi*re[v];re[v]=re[u]-tr;im[v]=im[u]-ti;re[u]+=tr;im[u]+=ti;val nw=wr*wr0-wi*wi0;wi=wr*wi0+wi*wr0;wr=nw};base+=len}
+            while(len<=size) {
+                val angle=-2*PI/len
+                val wr0=cos(angle)
+                val wi0=sin(angle)
+                var base=0
+                while(base<size) {
+                    var wr=1.0
+                    var wi=0.0
+                    for(k in 0 until len/2) {
+                        val u=base+k
+                        val v=u+len/2
+                        val tr=wr*re[v]-wi*im[v]
+                        val ti=wr*im[v]+wi*re[v]
+                        re[v]=re[u]-tr; im[v]=im[u]-ti
+                        re[u]+=tr; im[u]+=ti
+                        val nw=wr*wr0-wi*wi0
+                        wi=wr*wi0+wi*wr0; wr=nw
+                    }
+                    base+=len
+                }
                 len=len shl 1
             }
-            val bins=FloatArray(512)
-            val lowBin=(minHz.toDouble()*size/sampleRate).toInt().coerceIn(0,size/2-1)
-            val highBin=(maxHz.toDouble()*size/sampleRate).toInt().coerceIn(lowBin+1,size/2-1)
-            for(x in bins.indices){
-                val bin=(lowBin + x.toDouble()/(bins.size-1)*(highBin-lowBin)).toInt().coerceIn(1,size/2-1)
-                val mag=hypot(re[bin],im[bin])*2/size
-                bins[x]=((20*log10(max(mag,1e-7))+90+gainDb)/65).toFloat().coerceIn(0f,1f)
+
+            val low=minHz.coerceIn(0,sampleRate/2-1)
+            val high=maxHz.coerceIn(low+1,sampleRate/2)
+            val lowPosition=low.toDouble()*size/sampleRate
+            val highPosition=high.toDouble()*size/sampleRate
+            val output=FloatArray(512)
+
+            for(x in output.indices) {
+                val left=lowPosition+(highPosition-lowPosition)*x/output.size
+                val right=lowPosition+(highPosition-lowPosition)*(x+1)/output.size
+                val first=left.toInt().coerceIn(1,size/2-1)
+                val last=ceil(right).toInt().coerceIn(first+1,size/2)
+                var peak=0.0
+                for(bin in first until last) {
+                    val magnitude=hypot(re[bin],im[bin])*2.0/size
+                    if(magnitude>peak) peak=magnitude
+                }
+                // When a pixel covers less than one FFT bin, interpolate the
+                // neighbouring magnitudes instead of repeatedly selecting one bin.
+                if(last<=first+1) {
+                    val position=((left+right)*0.5).coerceIn(1.0,(size/2-1).toDouble())
+                    val a=floor(position).toInt()
+                    val b=(a+1).coerceAtMost(size/2-1)
+                    val fraction=(position-a).toFloat()
+                    val ma=hypot(re[a],im[a])*2.0/size
+                    val mb=hypot(re[b],im[b])*2.0/size
+                    peak=max(peak,ma+(mb-ma)*fraction)
+                }
+                output[x]=((20*log10(max(peak,1e-7))+90+gainDb)/65).toFloat().coerceIn(0f,1f)
             }
-            synchronized(lock){for(r in rows.size-1 downTo 1)rows[r]=rows[r-1].copyOf();rows[0]=bins;rowCount=min(rowCount+1,rows.size)}
+            synchronized(rows) {
+                for(r in rows.size-1 downTo 1) rows[r]=rows[r-1].copyOf()
+                rows[0]=output
+                rowCount=min(rowCount+1,rows.size)
+            }
             postInvalidate()
         }
-        override fun onDraw(canvas:android.graphics.Canvas){super.onDraw(canvas);canvas.drawRect(0f,0f,width.toFloat(),height.toFloat(),bg);val cw=width.toFloat()/512;val rh=height.toFloat()/rows.size
-            synchronized(lock){for(r in 0 until rowCount)for(x in 0 until 512){paint.color=heat(rows[r][x]);canvas.drawRect(x*cw,r*rh,(x+1)*cw+1,(r+1)*rh+1,paint)}}
-            paint.color=android.graphics.Color.WHITE;paint.textSize=12*resources.displayMetrics.scaledDensity
-            canvas.drawText("${minHz} Hz",8f,height-8f,paint);canvas.drawText("${(minHz+maxHz)/2} Hz",width/2f-25,height-8f,paint);canvas.drawText("$maxHz Hz",width-65f,height-8f,paint)
+
+        override fun onDraw(canvas:android.graphics.Canvas) {
+            super.onDraw(canvas)
+            canvas.drawRect(0f,0f,width.toFloat(),height.toFloat(),bg)
+            val cw=width.toFloat()/512
+            val rh=height.toFloat()/rows.size
+            synchronized(rows) {
+                for(r in 0 until rowCount) for(x in 0 until 512) {
+                    paint.color=heat(rows[r][x])
+                    canvas.drawRect(x*cw,r*rh,(x+1)*cw+1,(r+1)*rh+1,paint)
+                }
+            }
+            paint.color=android.graphics.Color.WHITE
+            paint.textSize=12*resources.displayMetrics.scaledDensity
+            canvas.drawText("${minHz} Hz",8f,height-8f,paint)
+            canvas.drawText("${(minHz+maxHz)/2} Hz",width/2f-25,height-8f,paint)
+            canvas.drawText("${maxHz} Hz",width-65f,height-8f,paint)
         }
-        // SDR-style waterfall palette: deep blue -> blue -> cyan -> yellow.
+
         private fun heat(v:Float):Int {
             val x=v.coerceIn(0f,1f)
             val stops=arrayOf(
-                floatArrayOf(0.00f, 0f, 0f, 38f),
-                floatArrayOf(0.18f, 0f, 18f, 150f),
-                floatArrayOf(0.42f, 0f, 105f, 255f),
-                floatArrayOf(0.68f, 0f, 235f, 255f),
-                floatArrayOf(0.86f, 75f, 255f, 80f),
-                floatArrayOf(1.00f, 255f, 255f, 0f)
+                floatArrayOf(0.00f,0f,0f,38f),
+                floatArrayOf(0.18f,0f,18f,150f),
+                floatArrayOf(0.42f,0f,105f,255f),
+                floatArrayOf(0.68f,0f,235f,255f),
+                floatArrayOf(0.86f,75f,255f,80f),
+                floatArrayOf(1.00f,255f,255f,0f)
             )
             var i=0
             while(i<stops.size-2 && x>stops[i+1][0]) i++
