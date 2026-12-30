@@ -629,6 +629,7 @@ class MainActivity : ComponentActivity() {
             .putBoolean("playback", playback)
             .putInt("gain", playbackGain)
             .putBoolean("recovery", true)
+            .putString("catDeviceAddress", if (::catDeviceSpinner.isInitialized) pairedCatDevices.getOrNull(catDeviceSpinner.selectedItemPosition)?.address ?: "" else "")
             .putInt("waterfallGainDb", waterfallGainDb)
             .putInt("minHz", minHz.coerceIn(0, maxHz - 1))
             .putFloat("waterfallSpeed", waterfallSpeed.coerceIn(0.1f, 1.0f))
