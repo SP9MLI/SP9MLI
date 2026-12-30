@@ -113,8 +113,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var waterfall: WaterfallView
     private lateinit var rangeField: EditText
     private lateinit var monitor: CheckBox
-    private lateinit var routingMode: Spinner
-    private var lastRouteSignature = ""
+        private var lastRouteSignature = ""
     private var recoveryEnabled = true
     private var inputs: List<AudioDeviceInfo> = emptyList()
     private var outputs: List<AudioDeviceInfo> = emptyList()
@@ -631,7 +630,7 @@ class MainActivity : ComponentActivity() {
             .putBoolean("recovery", true)
             .putString("catDeviceAddress", if (::catDeviceSpinner.isInitialized) pairedCatDevices.getOrNull(catDeviceSpinner.selectedItemPosition)?.address ?: "" else "")
             .putInt("waterfallGainDb", waterfallGainDb)
-            .putInt("minHz", minHz.coerceIn(0, maxHz - 1))
+            .putInt("minHz", minHz.coerceIn(0, maxHz.coerceAtLeast(1) - 1))
             .putFloat("waterfallSpeed", waterfallSpeed.coerceIn(0.1f, 1.0f))
             .apply()
         logEvent("SETTINGS_SAVED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb")
@@ -854,7 +853,7 @@ class MainActivity : ComponentActivity() {
             frequencyLabel.text = "Wymagane uprawnienie Bluetooth – zaakceptuj dostęp do urządzeń."
             return
         }
-        val devices = try { btAdapter?.bondedDevices?.toList()?.sortedBy { it.name ?: it.address } ?: emptyList() } catch (_: Exception) { emptyList() }
+        val devices = try { btAdapter?.bondedDevices?.toList()?.sortedWith(compareBy<BluetoothDevice> { !(it.name ?: "").contains("FX-4", ignoreCase=true) }.thenBy { it.name ?: it.address }) ?: emptyList() } catch (_: Exception) { emptyList() }
         pairedCatDevices = devices
         val names = devices.map { (it.name ?: "Urządzenie") + " • " + it.address }
         catDeviceSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names.ifEmpty { listOf("Brak sparowanych urządzeń") })
