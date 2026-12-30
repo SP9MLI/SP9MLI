@@ -406,11 +406,26 @@ class MainActivity : ComponentActivity() {
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
-        root.addView(waterfallGainSlider)
+        waterfallGainSlider.apply {
+            minHeight = dp(18)
+            thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(android.graphics.Color.rgb(0, 150, 136)); setSize(dp(34), dp(34)) }
+            thumbOffset = dp(17)
+            setPadding(dp(17), dp(14), dp(17), dp(14))
+        }
+        root.addView(waterfallGainSlider, LinearLayout.LayoutParams(-1, dp(58)))
+        root.addView(label("CZĘSTOTLIWOŚĆ RADIA – CAT / Bluetooth SPP", 14f))
+        frequencyLabel = label("Częstotliwość: brak połączenia", 20f)
+        root.addView(frequencyLabel)
+        catDeviceSpinner = Spinner(this)
+        root.addView(catDeviceSpinner)
+        button("ODŚWIEŻ SPAROWANE RADIA CAT") { refreshCatDevices() }
+        button("POŁĄCZ / ROZŁĄCZ CAT") { if (catRunning) disconnectCat() else connectCat() }
+        root.addView(label("Odczyt częstotliwości przez Bluetooth SPP (CAT Kenwood: FA;). Nie wpływa na tor audio.", 12f))
         button("WYCZYŚĆ WODOSKAD") { waterfall.clear() }
         setContentView(ScrollView(this).apply { addView(root) })
         audioManager.registerAudioDeviceCallback(deviceCallback, handler)
         refreshDevices()
+        refreshCatDevices()
     }
 
 
