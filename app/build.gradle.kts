@@ -9,8 +9,8 @@ android {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 55
-        versionName = "0.9.10-radio-frequency-controls"
+        versionCode = 56
+        versionName = "0.9.11-waterfall-bt-quality"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
