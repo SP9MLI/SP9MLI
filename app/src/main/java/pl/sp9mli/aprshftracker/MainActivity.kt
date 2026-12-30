@@ -841,7 +841,7 @@ class MainActivity : ComponentActivity() {
             }
             val speedAdjusted=(resolutionDriven/speedMultiplier).toInt().coerceAtLeast(1024)
             var n=1024
-            while(n<speedAdjusted && n<16384) n=n shl 1
+            while((n shl 1)<=speedAdjusted && n<16384) n=n shl 1
             return n.coerceIn(1024,16384)
         }
 
