@@ -555,9 +555,22 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshDevices() {
         val all=audioManager.getDevices(AudioManager.GET_DEVICES_ALL).toList()
-        inputs=all.filter{it.isSource}; outputs=all.filter{it.isSink}
+        inputs=all.filter{it.isSource}.sortedWith(compareBy<AudioDeviceInfo> { !it.productName.toString().contains("FX-4", ignoreCase=true) }.thenBy { it.productName.toString() })
+        outputs=all.filter{it.isSink}
         runOnUiThread {
-            inputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, inputs.map{typeName(it)}.ifEmpty{listOf("Brak wejść audio")})
+            inputSpinner.adapter=object : ArrayAdapter<AudioDeviceInfo>(this, android.R.layout.simple_spinner_dropdown_item, inputs) {
+                override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View = styledDeviceView(position, convertView)
+                override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View = styledDeviceView(position, convertView)
+                private fun styledDeviceView(position: Int, convertView: View?): View {
+                    val v = (convertView as? TextView) ?: TextView(this@MainActivity).apply { setPadding(dp(12), dp(10), dp(12), dp(10)); textSize = 14f }
+                    val name = typeName(getItem(position)!!)
+                    val span = android.text.SpannableString(name)
+                    var at = name.indexOf("FX-4", ignoreCase = true)
+                    while (at >= 0) { span.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), at, at + 4, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); at = name.indexOf("FX-4", at + 4, ignoreCase = true) }
+                    v.text = span
+                    return v
+                }
+            }
             outputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, outputs.map{typeName(it)}.ifEmpty{listOf("Brak wyjść audio")})
             val inId=prefs.getInt("inputId", -1); val outId=prefs.getInt("outputId", -1)
             val inName=prefs.getString("inputName", "") ?: ""; val outName=prefs.getString("outputName", "") ?: ""
