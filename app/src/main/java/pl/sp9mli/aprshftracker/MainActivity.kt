@@ -602,6 +602,7 @@ class MainActivity : ComponentActivity() {
         waterfallSpeed = prefs.getFloat("waterfallSpeed", 0.5f).coerceIn(0.1f, 1.0f)
         logEvent("SETTINGS_LOADED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb inputId=${prefs.getInt("inputId", -1)} outputId=${prefs.getInt("outputId", -1)}")
     }
+    // Quality percentage is derived from PCM continuity/read timing, never Bluetooth RSSI.
     private fun updateBluetoothQualityUi() {
         if (!::btQualityBar.isInitialized || !::btQualityLabel.isInitialized) return
         if (!btAudioInputActive) {
