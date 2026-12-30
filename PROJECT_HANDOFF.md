@@ -8,7 +8,7 @@
 - Base commit: `e83eb5c5eb3b9dc5ee7d780566602be52c79e3c6`
 - Target version: 0.9.11
 - Target VersionCode: 56
-- Latest implementation commit at handoff creation: `ed2b508b8f35a4fd5debcc80980dbc3bc80cabe8`
+- Latest implementation commit: `5973bf05ee22af9fde4c8fa46764947c2422ff66`
 - Build workflow: `.github/workflows/android-apk.yml`
 - Artifact name: `FX-4CR-Audio-Lab-0.9.11-debug`
 
