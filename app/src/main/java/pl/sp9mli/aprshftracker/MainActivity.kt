@@ -115,7 +115,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var monitor: CheckBox
     private lateinit var routingMode: Spinner
     private var lastRouteSignature = ""
-    private var recoveryEnabled = false
+    private var recoveryEnabled = true
     private var inputs: List<AudioDeviceInfo> = emptyList()
     private var outputs: List<AudioDeviceInfo> = emptyList()
     private var recorder: AudioRecord? = null
@@ -173,11 +173,11 @@ class MainActivity : ComponentActivity() {
         }
     }
     private var rate = 12000
-    private var maxHz = 4000
+    private var maxHz = 3000
     private var minHz = 0
-    private var waterfallSpeed = 1.0f
+    private var waterfallSpeed = 0.5f
     private var playbackGain = 20
-    private var waterfallGainDb = 0
+    private var waterfallGainDb = 15
     private var selectedOutputId: Int = -1
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
@@ -230,7 +230,7 @@ class MainActivity : ComponentActivity() {
             // A null routedDevice remains "unknown", not a confirmed mismatch.
             val inputOk = actualIn == null || wantedIn == null || actualIn.id == wantedIn.id
             val outputOk = !playback || (actualOut == null || wantedOut == null || actualOut.id == wantedOut.id)
-            val signature = "IN:req=${wantedIn?.id},actual=${actualIn?.id};OUT:req=${wantedOut?.id},actual=${actualOut?.id};playback=$playback;mode=${routingMode.selectedItemPosition}"
+            val signature = "IN:req=${wantedIn?.id},actual=${actualIn?.id};OUT:req=${wantedOut?.id},actual=${actualOut?.id};playback=$playback;recovery=AUTO"
             if (signature != lastRouteSignature) {
                 lastRouteSignature = signature
                 logEvent("ROUTE_STATE session=$sessionId inputRequested=${wantedIn?.let { typeName(it) } ?: "none"} inputActual=${actualIn?.let { typeName(it) } ?: "NULL/UNKNOWN"} inputStatus=${if (inputOk) "MATCH/UNKNOWN" else "MISMATCH"} outputRequested=${wantedOut?.let { typeName(it) } ?: "none"} outputActual=${actualOut?.let { typeName(it) } ?: "NULL/UNKNOWN"} outputStatus=${if (!playback) "DISABLED" else if (outputOk) "MATCH/UNKNOWN" else "MISMATCH"}")
@@ -239,12 +239,12 @@ class MainActivity : ComponentActivity() {
                 val accepted = rec?.setPreferredDevice(wantedIn)
                 logEvent("RECOVERY_INPUT_LEGACY requested=${typeName(wantedIn)} accepted=$accepted actualBefore=${actualIn?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
             }
-            if (recoveryEnabled && playback && !outputOk && wantedOut != null) {
+            if (playback && !outputOk && wantedOut != null) {
                 val accepted = track?.setPreferredDevice(wantedOut)
                 logEvent("RECOVERY_OUTPUT requested=${typeName(wantedOut)} accepted=$accepted actualBefore=${actualOut?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
             }
             if (!inputOk || !outputOk) {
-                status.text = "ROUTING • wejście=" + (actualIn?.let { typeName(it) } ?: "NIEZNANE") + " • wyjście=" + (actualOut?.let { typeName(it) } ?: "NIEZNANE") + if (recoveryEnabled) " • odzyskiwanie wyjścia aktywne" else " • ponawianie wejścia aktywne"
+                status.text = "ROUTING • wejście=" + (actualIn?.let { typeName(it) } ?: "NIEZNANE") + " • wyjście=" + (actualOut?.let { typeName(it) } ?: "NIEZNANE") + " • Auto Recovery aktywne"
             } else {
                 status.text = "ROUTING OK/UNKNOWN • wejście i wyjście bez potwierdzonej rozbieżności"
             }
@@ -578,13 +578,13 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun loadSettings() {
-        maxHz = prefs.getInt("maxHz", 4000).coerceIn(0, 5000)
+        maxHz = prefs.getInt("maxHz", 3000).coerceIn(1, 5000)
         playback = prefs.getBoolean("playback", false)
         playbackGain = prefs.getInt("gain", 20).coerceIn(1, 40)
-        recoveryEnabled = prefs.getBoolean("recovery", false)
-        waterfallGainDb = prefs.getInt("waterfallGainDb", 0).coerceIn(0, 40)
+        recoveryEnabled = true
+        waterfallGainDb = prefs.getInt("waterfallGainDb", 15).coerceIn(0, 40)
         minHz = prefs.getInt("minHz", 0).coerceIn(0, 4999)
-        waterfallSpeed = prefs.getFloat("waterfallSpeed", 1.0f).coerceIn(0.5f, 1.3f)
+        waterfallSpeed = prefs.getFloat("waterfallSpeed", 0.5f).coerceIn(0.1f, 1.0f)
         logEvent("SETTINGS_LOADED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb inputId=${prefs.getInt("inputId", -1)} outputId=${prefs.getInt("outputId", -1)}")
     }
     private fun saveSettings() {
@@ -596,10 +596,10 @@ class MainActivity : ComponentActivity() {
             .putInt("maxHz", maxHz.coerceIn(0, 5000))
             .putBoolean("playback", playback)
             .putInt("gain", playbackGain)
-            .putBoolean("recovery", recoveryEnabled)
+            .putBoolean("recovery", true)
             .putInt("waterfallGainDb", waterfallGainDb)
             .putInt("minHz", minHz.coerceIn(0, maxHz - 1))
-            .putFloat("waterfallSpeed", waterfallSpeed)
+            .putFloat("waterfallSpeed", waterfallSpeed.coerceIn(0.1f, 1.0f))
             .apply()
         logEvent("SETTINGS_SAVED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb")
     }
@@ -923,8 +923,8 @@ class MainActivity : ComponentActivity() {
         // FFT size is selected from BOTH displayed bandwidth and scroll speed.
         // Narrow zoom gets more frequency resolution; faster scrolling shortens
         // the analysis window to improve time response.
-        @Volatile var speedMultiplier=1.0f
-            set(value) { field=value.coerceIn(0.5f,4.0f); resetAnalysis() }
+        @Volatile var speedMultiplier=0.5f
+            set(value) { field=value.coerceIn(0.1f,1.0f); resetAnalysis() }
         @Volatile var sampleRate=16000
         @Volatile var minHz=0
             set(value) { field=value.coerceAtLeast(0); resetAnalysis() }
@@ -965,7 +965,7 @@ class MainActivity : ComponentActivity() {
 
         private fun configureAnalysis() {
             val newSize=selectedFftSize()
-            val newHop=(newSize/(4f*speedMultiplier.coerceIn(0.5f,4f))).toInt().coerceAtLeast(128)
+            val newHop=(newSize/(4f*speedMultiplier.coerceIn(0.1f,1.0f))).toInt().coerceAtLeast(128)
             if(newSize!=activeSize || newHop!=activeHop) {
                 activeSize=newSize
                 activeHop=newHop
@@ -1122,8 +1122,8 @@ class MainActivity : ComponentActivity() {
         private var low = initialLow.coerceIn(0, 4998)
         private var high = initialHigh.coerceIn(low + 1, 5000)
         private var activeHandle = 0
-        private val radius = 23f * density
-        private val hitRadius = 48f * density
+        private val radius = 17f * density
+        private val hitRadius = 30f * density
         private fun xFor(value: Int): Float = paddingLeft + (width - paddingLeft - paddingRight).toFloat() * value / 5000f
         private fun valueFor(x: Float): Int = (((x - paddingLeft) / (width - paddingLeft - paddingRight).toFloat().coerceAtLeast(1f)) * 5000f).toInt().coerceIn(0, 5000)
         override fun onDraw(canvas: android.graphics.Canvas) {
