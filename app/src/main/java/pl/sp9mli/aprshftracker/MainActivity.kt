@@ -118,6 +118,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var btAudioInputActive = false
     @Volatile private var btAudioQuality = 0
     @Volatile private var btLastGoodReadAt = 0L
+    @Volatile private var btPreviousReadStartAt = 0L
     private var lastRouteSignature = ""
     private var recoveryEnabled = true
     private var inputs: List<AudioDeviceInfo> = emptyList()
@@ -591,13 +592,23 @@ class MainActivity : ComponentActivity() {
                     return v
                 }
             }
-            outputSpinner.adapter=ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, outputs.map{typeName(it)}.ifEmpty{listOf("Brak wyjść audio")})
+            outputSpinner.adapter=object : ArrayAdapter<AudioDeviceInfo>(this, android.R.layout.simple_spinner_dropdown_item, outputs) {
+                private fun styledDeviceView(position: Int, convertView: View?): View {
+                    val v = (convertView as? TextView) ?: TextView(this@MainActivity).apply { setPadding(dp(12), dp(10), dp(12), dp(10)) }
+                    v.textSize = 14f
+                    v.text = typeName(getItem(position)!!)
+                    return v
+                }
+                override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View = styledDeviceView(position, convertView)
+                override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View = styledDeviceView(position, convertView)
+            }
             val inId=prefs.getInt("inputId", -1); val outId=prefs.getInt("outputId", -1)
             val inName=prefs.getString("inputName", "") ?: ""; val outName=prefs.getString("outputName", "") ?: ""
             val savedFx4cr=inName.contains("FX4CR", ignoreCase=true)
             val fx4crIndex=if(savedFx4cr) inputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BLUETOOTH_SCO && typeName(it).contains("FX4CR", ignoreCase=true)}.takeIf{it>=0} else null
             val inIndex=fx4crIndex ?: inputs.indexOfFirst{typeName(it)==inName}.takeIf{it>=0} ?: inputs.indexOfFirst{it.id==inId}.takeIf{it>=0}
-            val outIndex=outputs.indexOfFirst{typeName(it)==outName}.takeIf{it>=0} ?: outputs.indexOfFirst{it.id==outId}.takeIf{it>=0}
+            val savedOutputIndex=outputs.indexOfFirst{typeName(it)==outName}.takeIf{it>=0} ?: outputs.indexOfFirst{it.id==outId}.takeIf{it>=0}
+            val outIndex=if(outName.isBlank() && outId<0) outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}.takeIf{it>=0} ?: savedOutputIndex else savedOutputIndex
             if(savedFx4cr && fx4crIndex==null) logEvent("FX4CR_AUTO_SELECT_WAIT savedName=$inName") else if(fx4crIndex!=null) logEvent("FX4CR_AUTO_SELECT_MATCH device=${typeName(inputs[fx4crIndex])}")
             inIndex?.let{inputSpinner.setSelection(it)}
             outIndex?.let{outputSpinner.setSelection(it)} ?: outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)}
@@ -623,7 +634,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         val age = if (btLastGoodReadAt == 0L) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtime() - btLastGoodReadAt
-        val score = when { age > 1800 -> 0; age > 900 -> min(btAudioQuality, 25); age > 450 -> min(btAudioQuality, 60); else -> btAudioQuality }
+        val score = when { age > 1200 -> 0; age > 600 -> min(btAudioQuality, 20); age > 300 -> min(btAudioQuality, 45); else -> btAudioQuality }
         btQualityBar.progress = score
         val color = when { score >= 75 -> android.graphics.Color.rgb(35, 165, 85); score >= 45 -> android.graphics.Color.rgb(220, 165, 35); else -> android.graphics.Color.rgb(210, 55, 55) }
         if (Build.VERSION.SDK_INT >= 21) btQualityBar.progressTintList = android.content.res.ColorStateList.valueOf(color)
@@ -748,6 +759,7 @@ class MainActivity : ComponentActivity() {
         btAudioInputActive = input.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
         btAudioQuality = 0
         btLastGoodReadAt = 0L
+        btPreviousReadStartAt = 0L
         handler.removeCallbacks(btQualityTicker)
         if (btAudioInputActive) handler.post(btQualityTicker)
         updateBluetoothQualityUi()
@@ -800,8 +812,25 @@ class MainActivity : ComponentActivity() {
                 logEvent("READ_RESULT session=$session seq=$readNumber n=$n durationMs=$duration totalBefore=$total state=${activeRecorder.state}/${activeRecorder.recordingState} route=${activeRecorder.routedDevice?.let { typeName(it) } ?: "null"}")
             if(n>0) {
                 if (btAudioInputActive) {
-                    val readScore = when { duration <= 180 -> 100; duration <= 350 -> 85; duration <= 700 -> 55; else -> 25 }
-                    btAudioQuality = if (btAudioQuality == 0) readScore else (btAudioQuality * 0.75f + readScore * 0.25f).roundToInt()
+                    // Measure continuity from the interval between consecutive read starts,
+                    // not the execution time of read(): a fast read can still return stale/buffered PCM.
+                    val previousStart = btPreviousReadStartAt
+                    val expectedMs = max(1L, (n.toLong() * 1000L) / rate.coerceAtLeast(1))
+                    val intervalMs = if (previousStart == 0L) expectedMs else readStart - previousStart
+                    val readScore = when {
+                        previousStart == 0L -> 70
+                        intervalMs <= expectedMs * 3 / 2 -> 100
+                        intervalMs <= expectedMs * 2 -> 75
+                        intervalMs <= expectedMs * 3 -> 40
+                        intervalMs <= expectedMs * 5 -> 15
+                        else -> 0
+                    }
+                    btAudioQuality = when {
+                        previousStart == 0L -> readScore
+                        readScore < btAudioQuality -> readScore
+                        else -> min(100, btAudioQuality + max(1, (readScore - btAudioQuality) / 8))
+                    }
+                    btPreviousReadStartAt = readStart
                     btLastGoodReadAt = readEnd
                     handler.post { updateBluetoothQualityUi() }
                 }
