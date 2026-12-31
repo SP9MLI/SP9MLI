@@ -113,7 +113,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var waterfall: WaterfallView
     private lateinit var rangeField: EditText
     private lateinit var monitor: CheckBox
-        private var lastRouteSignature = ""
+    private lateinit var btQualityLabel: TextView
+    private lateinit var btQualityBar: ProgressBar
+    @Volatile private var btAudioInputActive = false
+    @Volatile private var btAudioQuality = 0
+    @Volatile private var btLastGoodReadAt = 0L
+    private var lastRouteSignature = ""
     private var recoveryEnabled = true
     private var inputs: List<AudioDeviceInfo> = emptyList()
     private var outputs: List<AudioDeviceInfo> = emptyList()
@@ -180,6 +185,13 @@ class MainActivity : ComponentActivity() {
     private var selectedOutputId: Int = -1
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
+    private val btQualityTicker = object : Runnable {
+        override fun run() {
+            if (!btAudioInputActive) return
+            updateBluetoothQualityUi()
+            handler.postDelayed(this, 300)
+        }
+    }
     private var routeWatchActive = false
     private val logFile by lazy { File(filesDir, "fx4cr_audio_lab.log") }
     private val logLock = Any()
