@@ -58,6 +58,16 @@ class MainActivity : ComponentActivity() {
             }
             btProfileStates[profile] = "CONNECTED"
             logEvent("BT_PROFILE_CONNECTED profile=$profile")
+            // A connected HFP/A2DP profile can publish its AudioDeviceInfo endpoint
+            // after the proxy callback. Refresh again after Android has updated routing.
+            handler.post {
+                refreshDevices()
+                refreshCatDevices()
+                val connected = try { proxy.connectedDevices } catch (_: Exception) { emptyList<BluetoothDevice>() }
+                connected.forEach { d -> logEvent("BT_PROFILE_DEVICE_CONNECTED profile=$profile name=${try { d.name } catch (_: Exception) { "unknown" }}") }
+            }
+            handler.postDelayed({ refreshDevices() }, 1000)
+            handler.postDelayed({ refreshDevices() }, 3000)
         }
         override fun onServiceDisconnected(profile: Int) {
             when (profile) {
@@ -67,6 +77,7 @@ class MainActivity : ComponentActivity() {
             }
             btProfileStates[profile] = "DISCONNECTED"
             logEvent("BT_PROFILE_DISCONNECTED profile=$profile")
+            handler.post { refreshDevices(); refreshCatDevices() }
         }
     }
     private val btProfileStates = mutableMapOf<Int, String>()
