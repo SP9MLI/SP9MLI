@@ -8,9 +8,9 @@ android {
     defaultConfig {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
-        targetSdk = 36
-        versionCode = 56
-        versionName = "0.9.11-waterfall-bt-quality"
+        targetSdk = 29
+        versionCode = 57
+        versionName = "0.9.11-android10-test"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
