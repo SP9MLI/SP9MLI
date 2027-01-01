@@ -89,7 +89,11 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 BluetoothAdapter.ACTION_DISCOVERY_STARTED -> logEvent("BT_CLASSIC_DISCOVERY_STARTED")
-                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> logEvent("BT_CLASSIC_DISCOVERY_FINISHED")
+                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                    logEvent("BT_CLASSIC_DISCOVERY_FINISHED")
+                    // Refresh audio endpoints after discovery; keep FX-4 devices at the top.
+                    handler.postDelayed({ refreshDevices(); refreshCatDevices() }, 500)
+                }
             }
         }
     }
@@ -119,6 +123,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var btAudioQuality = 0
     @Volatile private var btLastGoodReadAt = 0L
     @Volatile private var btPreviousReadStartAt = 0L
+    @Volatile private var btSilentSamplesRun = 0L
     private var lastRouteSignature = ""
     private var recoveryEnabled = true
     private var inputs: List<AudioDeviceInfo> = emptyList()
@@ -331,7 +336,7 @@ class MainActivity : ComponentActivity() {
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
         }
         button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
-        button("PEŁNY SKAN BLUETOOTH CLASSIC + BLE") { requestBluetoothScan() }
+        button("SKANUJ BT (NIE WYMAGA START AUDIO)") { requestBluetoothScan() }
         button("ZATRZYMAJ SKAN / RAPORT") { stopFullBluetoothScan(); showBluetoothReport(fullScanReport()) }
         button("DIAGNOSTYKA ROZWINIĘTA – URZĄDZENIA + ROUTING") {
             val report = deviceDiagnostics()
@@ -760,6 +765,7 @@ class MainActivity : ComponentActivity() {
         btAudioQuality = 0
         btLastGoodReadAt = 0L
         btPreviousReadStartAt = 0L
+        btSilentSamplesRun = 0L
         handler.removeCallbacks(btQualityTicker)
         if (btAudioInputActive) handler.post(btQualityTicker)
         updateBluetoothQualityUi()
@@ -812,26 +818,51 @@ class MainActivity : ComponentActivity() {
                 logEvent("READ_RESULT session=$session seq=$readNumber n=$n durationMs=$duration totalBefore=$total state=${activeRecorder.state}/${activeRecorder.recordingState} route=${activeRecorder.routedDevice?.let { typeName(it) } ?: "null"}")
             if(n>0) {
                 if (btAudioInputActive) {
-                    // Measure continuity from the interval between consecutive read starts,
-                    // not the execution time of read(): a fast read can still return stale/buffered PCM.
+                    // Inspect actual PCM content as well as read timing. A quick AudioRecord.read()
+                    // may only drain buffered samples, so its execution time alone is not a link metric.
                     val previousStart = btPreviousReadStartAt
                     val expectedMs = max(1L, (n.toLong() * 1000L) / rate.coerceAtLeast(1))
                     val intervalMs = if (previousStart == 0L) expectedMs else readStart - previousStart
-                    val readScore = when {
+                    var silentRun = btSilentSamplesRun
+                    var maxSilentRun = silentRun
+                    var nearZero = 0
+                    for (i in 0 until n) {
+                        if (abs(chunk[i].toInt()) <= 2) {
+                            silentRun++
+                            nearZero++
+                            if (silentRun > maxSilentRun) maxSilentRun = silentRun
+                        } else {
+                            silentRun = 0L
+                        }
+                    }
+                    btSilentSamplesRun = silentRun
+                    val silentMs = maxSilentRun * 1000L / rate.coerceAtLeast(1)
+                    val silentRatio = nearZero.toFloat() / n.coerceAtLeast(1)
+                    val timingScore = when {
                         previousStart == 0L -> 70
-                        intervalMs <= expectedMs * 3 / 2 -> 100
-                        intervalMs <= expectedMs * 2 -> 75
-                        intervalMs <= expectedMs * 3 -> 40
-                        intervalMs <= expectedMs * 5 -> 15
+                        intervalMs <= expectedMs * 2 -> 100
+                        intervalMs <= expectedMs * 3 -> 65
+                        intervalMs <= expectedMs * 5 -> 25
                         else -> 0
                     }
+                    val pcmScore = when {
+                        silentMs >= 1200L -> 0
+                        silentMs >= 600L -> 10
+                        silentMs >= 300L -> 25
+                        silentMs >= 180L && silentRatio > 0.90f -> 45
+                        silentRatio > 0.98f -> 65
+                        else -> 100
+                    }
+                    val readScore = min(timingScore, pcmScore)
                     btAudioQuality = when {
-                        previousStart == 0L -> readScore
                         readScore < btAudioQuality -> readScore
-                        else -> min(100, btAudioQuality + max(1, (readScore - btAudioQuality) / 8))
+                        else -> min(100, btAudioQuality + max(1, (readScore - btAudioQuality) / 6))
                     }
                     btPreviousReadStartAt = readStart
                     btLastGoodReadAt = readEnd
+                    if (readScore < 65 || readNumber % 10L == 0L) {
+                        logEvent("BT_QUALITY session=$session score=$btAudioQuality timing=$timingScore pcm=$pcmScore silentMs=$silentMs silentRatio=$silentRatio intervalMs=$intervalMs expectedMs=$expectedMs")
+                    }
                     handler.post { updateBluetoothQualityUi() }
                 }
                 total+=n; totalSamples=total
