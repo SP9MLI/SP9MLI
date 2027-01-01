@@ -193,6 +193,20 @@ class MainActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var audioStartRequested = false
     private var autoBluetoothScanEnabled = true
+    private var lastAudioDeviceSignature = ""
+    private var lastCatDeviceSignature = ""
+    // Poll Android's published audio endpoints while the app is foregrounded and idle.
+    // This complements AudioDeviceCallback and the slower Classic/BLE discovery cycle.
+    private val autoBluetoothRefreshTicker = object : Runnable {
+        override fun run() {
+            if (!autoBluetoothScanEnabled) return
+            if (!running && !audioStartRequested && recorder == null && pendingRecorderStart == null && pendingScoInput == null) {
+                refreshDevices()
+                refreshCatDevices()
+            }
+            handler.postDelayed(this, 5000)
+        }
+    }
     private val autoBluetoothScanTicker = object : Runnable {
         override fun run() {
             if (!autoBluetoothScanEnabled) return
@@ -612,8 +626,14 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshDevices() {
         val all=audioManager.getDevices(AudioManager.GET_DEVICES_ALL).toList()
-        inputs=all.filter{it.isSource}.sortedWith(compareBy<AudioDeviceInfo> { !it.productName.toString().contains("FX-4", ignoreCase=true) }.thenBy { it.productName.toString() })
-        outputs=all.filter{it.isSink}
+        val newInputs=all.filter{it.isSource}.sortedWith(compareBy<AudioDeviceInfo> { !it.productName.toString().contains("FX-4", ignoreCase=true) }.thenBy { it.productName.toString() })
+        val newOutputs=all.filter{it.isSink}
+        val signature=(newInputs.map { "${it.id}:${it.type}:${it.productName}" } + listOf("|") + newOutputs.map { "${it.id}:${it.type}:${it.productName}" }).joinToString(";")
+        if (signature == lastAudioDeviceSignature) return
+        lastAudioDeviceSignature=signature
+        inputs=newInputs
+        outputs=newOutputs
+        logEvent("BT_AUDIO_ENDPOINTS_CHANGED inputs=${inputs.size} outputs=${outputs.size}")
         runOnUiThread {
             inputSpinner.adapter=object : ArrayAdapter<AudioDeviceInfo>(this, android.R.layout.simple_spinner_dropdown_item, inputs) {
                 override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View = styledDeviceView(position, convertView)
@@ -963,6 +983,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         val devices = try { btAdapter?.bondedDevices?.toList()?.sortedWith(compareBy<BluetoothDevice> { !(it.name ?: "").contains("FX-4", ignoreCase=true) }.thenBy { it.name ?: it.address }) ?: emptyList() } catch (_: Exception) { emptyList() }
+        val signature=devices.joinToString(";") { "${it.address}:${it.name}" }
+        if (signature == lastCatDeviceSignature) return
+        lastCatDeviceSignature=signature
         pairedCatDevices = devices
         val names = devices.map { (it.name ?: "Urządzenie") + " • " + it.address }
         catDeviceSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names.ifEmpty { listOf("Brak sparowanych urządzeń") })
@@ -1071,6 +1094,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         autoBluetoothScanEnabled = true
+        handler.removeCallbacks(autoBluetoothRefreshTicker)
+        handler.postDelayed(autoBluetoothRefreshTicker, 1000)
         if (!running && !audioStartRequested) {
             handler.removeCallbacks(autoBluetoothScanTicker)
             handler.postDelayed(autoBluetoothScanTicker, 3000)
@@ -1078,6 +1103,7 @@ class MainActivity : ComponentActivity() {
     }
     override fun onPause(){
         autoBluetoothScanEnabled = false
+        handler.removeCallbacks(autoBluetoothRefreshTicker)
         handler.removeCallbacks(autoBluetoothScanTicker)
         handler.removeCallbacks(autoBluetoothScanStop)
         stopFullBluetoothScan()
