@@ -1070,7 +1070,8 @@ class MainActivity : ComponentActivity() {
     }
     override fun onResume() {
         super.onResume()
-        if (autoBluetoothScanEnabled && !running && !audioStartRequested) {
+        autoBluetoothScanEnabled = true
+        if (!running && !audioStartRequested) {
             handler.removeCallbacks(autoBluetoothScanTicker)
             handler.postDelayed(autoBluetoothScanTicker, 3000)
         }
