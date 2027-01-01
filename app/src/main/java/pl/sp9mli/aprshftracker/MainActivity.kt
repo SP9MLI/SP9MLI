@@ -191,6 +191,29 @@ class MainActivity : ComponentActivity() {
     private var selectedOutputId: Int = -1
     private val prefs by lazy { getSharedPreferences("audio_lab", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var audioStartRequested = false
+    private var autoBluetoothScanEnabled = true
+    private val autoBluetoothScanTicker = object : Runnable {
+        override fun run() {
+            if (!autoBluetoothScanEnabled) return
+            if (!running && !audioStartRequested && recorder == null && pendingRecorderStart == null && pendingScoInput == null) {
+                logEvent("BT_AUTO_SCAN_TRIGGER idle=true")
+                startFullBluetoothScan(automatic = true)
+            } else {
+                logEvent("BT_AUTO_SCAN_SKIPPED running=$running startRequested=$audioStartRequested")
+                handler.postDelayed(this, 60000)
+            }
+        }
+    }
+    private val autoBluetoothScanStop = Runnable {
+        stopFullBluetoothScan()
+        if (!running && !audioStartRequested) {
+            refreshDevices()
+            refreshCatDevices()
+            logEvent("BT_AUTO_SCAN_REFRESH_COMPLETE")
+        }
+        if (autoBluetoothScanEnabled) handler.postDelayed(autoBluetoothScanTicker, 60000)
+    }
     private val btQualityTicker = object : Runnable {
         override fun run() {
             if (!btAudioInputActive) return
@@ -459,6 +482,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestBluetoothScan() {
+        handler.removeCallbacks(autoBluetoothScanTicker)
+        handler.removeCallbacks(autoBluetoothScanStop)
         val missing = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 31) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) missing.add(Manifest.permission.BLUETOOTH_SCAN)
@@ -467,9 +492,10 @@ class MainActivity : ComponentActivity() {
         if (missing.isNotEmpty()) btScanPermissions.launch(missing.toTypedArray()) else startFullBluetoothScan()
     }
     @Suppress("MissingPermission")
-    private fun startFullBluetoothScan() {
-        val a = btAdapter ?: run { showBluetoothReport("Brak adaptera Bluetooth"); return }
-        if (!a.isEnabled) { showBluetoothReport("Bluetooth jest wyłączony"); return }
+    private fun startFullBluetoothScan(automatic: Boolean = false) {
+        val a = btAdapter ?: run { if (!automatic) showBluetoothReport("Brak adaptera Bluetooth"); return }
+        if (!a.isEnabled) { if (!automatic) showBluetoothReport("Bluetooth jest wyłączony"); return }
+        handler.removeCallbacks(autoBluetoothScanStop)
         stopFullBluetoothScan(); classicFound.clear(); bleFound.clear()
         try {
             val filter = IntentFilter().apply { addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED); addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED) }
@@ -484,8 +510,13 @@ class MainActivity : ComponentActivity() {
             else logEvent("BT_BLE_SCANNER_UNAVAILABLE")
         } catch (e: Exception) { logEvent("BT_BLE_START_ERROR " + e.javaClass.simpleName + ": " + e.message) }
         try { a.getProfileProxy(this, btProfileListener, BluetoothProfile.HEADSET); a.getProfileProxy(this, btProfileListener, BluetoothProfile.A2DP); if (Build.VERSION.SDK_INT >= 33) a.getProfileProxy(this, btProfileListener, 22) } catch (e: Exception) { logEvent("BT_PROFILE_ERROR " + e.message) }
-        logEvent("BT_FULL_SCAN_STARTED"); status.text = "Aktywny skan Classic + BLE; wyniki zbierane przez 30 s"
-        handler.postDelayed({ stopFullBluetoothScan(); val report = fullScanReport(); logEvent("BT_FULL_REPORT\n" + report); showBluetoothReport(report) }, 30000)
+        logEvent("BT_FULL_SCAN_STARTED automatic=$automatic")
+        if (!automatic) {
+            status.text = "Aktywny skan Classic + BLE; wyniki zbierane przez 30 s"
+            handler.postDelayed({ stopFullBluetoothScan(); val report = fullScanReport(); logEvent("BT_FULL_REPORT\n" + report); showBluetoothReport(report) }, 30000)
+        } else {
+            handler.postDelayed(autoBluetoothScanStop, 12000)
+        }
     }
     @Suppress("MissingPermission")
     private fun stopFullBluetoothScan() {
@@ -695,7 +726,12 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun startCapture() {
+        audioStartRequested = true
+        handler.removeCallbacks(autoBluetoothScanTicker)
+        handler.removeCallbacks(autoBluetoothScanStop)
+        stopFullBluetoothScan()
         stopCapture()
+        audioStartRequested = true
         val session = sessionId + 1
         sessionId = session
         val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run { status.text="Nie znaleziono wejścia audio."; return }
@@ -1011,6 +1047,7 @@ class MainActivity : ComponentActivity() {
         pendingScoOutput = null
         scoRequestedSession = 0L
         running=false
+        audioStartRequested = false
         btAudioInputActive = false
         handler.removeCallbacks(btQualityTicker)
         updateBluetoothQualityUi()
@@ -1026,8 +1063,25 @@ class MainActivity : ComponentActivity() {
         }
         logEvent("STOP completed stoppedSession=$stoppingSession currentSession=$sessionId")
         if(::status.isInitialized) status.text="Audio zatrzymane."
+        if (autoBluetoothScanEnabled && ::status.isInitialized) {
+            handler.removeCallbacks(autoBluetoothScanTicker)
+            handler.postDelayed(autoBluetoothScanTicker, 3000)
+        }
     }
-    override fun onPause(){super.onPause()}
+    override fun onResume() {
+        super.onResume()
+        if (autoBluetoothScanEnabled && !running && !audioStartRequested) {
+            handler.removeCallbacks(autoBluetoothScanTicker)
+            handler.postDelayed(autoBluetoothScanTicker, 3000)
+        }
+    }
+    override fun onPause(){
+        autoBluetoothScanEnabled = false
+        handler.removeCallbacks(autoBluetoothScanTicker)
+        handler.removeCallbacks(autoBluetoothScanStop)
+        stopFullBluetoothScan()
+        super.onPause()
+    }
     override fun onDestroy(){
         disconnectCat()
         stopFullBluetoothScan()
