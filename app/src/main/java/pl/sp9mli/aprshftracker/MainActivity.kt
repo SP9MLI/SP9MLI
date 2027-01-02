@@ -996,7 +996,18 @@ class MainActivity : ComponentActivity() {
         handler.post(routeWatch)
         logEvent("CAPTURE_STARTED session=$session rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"} mode=${audioManager.mode}")
         rec.addOnRoutingChangedListener({ changed ->
-            logEvent("INPUT_ROUTING_CALLBACK session=$session routed=${changed.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
+            val routed = changed.routedDevice
+            logEvent("INPUT_ROUTING_CALLBACK session=$session routed=${routed?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
+            if (input.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO &&
+                (routed == null || !matchesSavedInput(routed, selectedInputName))) {
+                logEvent("INPUT_ROUTING_CALLBACK_REJECT session=$session actual=${routed?.let { typeName(it) } ?: "NULL/UNKNOWN"} expected=$selectedInputName")
+                if (session == sessionId && running) {
+                    updateLinkStatus(false)
+                    waterfall.setLinkLost(true)
+                    status.text = "NO LINK • trasa Bluetooth utracona; mikrofon telefonu zablokowany."
+                    stopCapture()
+                }
+            }
         }, handler)
         status.text="RECORDING • ${typeName(input)} • $rate Hz • wejście potwierdzone"
         playbackQueue.clear()
