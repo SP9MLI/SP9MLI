@@ -1399,7 +1399,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                             if (frame.isNotBlank()) logEvent("CAT_RX session=$session data=${frame.take(80)}")
-                        } else if (c != '\\r' && c != '\\n') {
+                        } else if (c.code != 13 && c.code != 10) {
                             rx.append(c)
                             if (rx.length > 128) rx.delete(0, rx.length - 64)
                         }
