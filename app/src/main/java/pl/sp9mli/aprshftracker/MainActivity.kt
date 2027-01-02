@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     @Volatile private var catSession = 0L
     private var catThread: Thread? = null
     private lateinit var frequencyLabel: TextView
+    private lateinit var modeLabel: TextView
     private val catSppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val btProfileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
@@ -482,14 +483,26 @@ class MainActivity : ComponentActivity() {
         root.addView(audioButtons)
 
         root.addView(label("CZĘSTOTLIWOŚĆ RADIA", 13f))
+        val catReadout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, dp(3), 0, dp(9))
+        }
         frequencyLabel = label("OCZEKIWANIE NA CAT", 11f).apply {
             gravity = android.view.Gravity.CENTER
             setTextColor(android.graphics.Color.WHITE)
             setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL))
             letterSpacing = 0f
-            setPadding(0, dp(5), 0, dp(11))
         }
-        root.addView(frequencyLabel)
+        modeLabel = label("", 20f).apply {
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setTextColor(android.graphics.Color.rgb(50, 220, 135))
+            setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD))
+            visibility = View.GONE
+        }
+        catReadout.addView(frequencyLabel, LinearLayout.LayoutParams(0, dp(48), 1f))
+        catReadout.addView(modeLabel, LinearLayout.LayoutParams(-2, dp(48)).apply { leftMargin = dp(12); rightMargin = dp(12) })
+        root.addView(catReadout)
 
         waterfall = WaterfallView(this)
         waterfall.minHz = minHz
@@ -1204,13 +1217,23 @@ class MainActivity : ComponentActivity() {
         frequencyLabel.letterSpacing = 0f
     }
 
-    private fun setCatFrequency(hz: Long) {
+    private fun setCatFrequency(rawHz: Long) {
         if (!::frequencyLabel.isInitialized) return
-        frequencyLabel.text = "%.5f".format(Locale.US, hz / 1_000_000.0)
+        val hz = if (rawHz in 100_000L until 1_000_000L) rawHz * 10L else rawHz
+        frequencyLabel.text = "%d.%03d %03d".format(Locale.US, hz / 1_000_000L, (hz % 1_000_000L) / 1_000L, hz % 1_000L)
         frequencyLabel.textSize = 32f
         frequencyLabel.setTextColor(android.graphics.Color.rgb(50, 220, 135))
         frequencyLabel.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD))
-        frequencyLabel.letterSpacing = 0.06f
+        frequencyLabel.letterSpacing = 0.02f
+    }
+
+    private fun setCatMode(code: String) {
+        if (!::modeLabel.isInitialized) return
+        modeLabel.text = when (code.trim()) {
+            "1" -> "LSB"; "2" -> "USB"; "3" -> "CW"; "4" -> "FM"; "5" -> "AM"
+            "6" -> "FSK"; "7" -> "CW-R"; "8" -> "DATA"; "9" -> "FSK-R"; else -> "MD$code"
+        }
+        modeLabel.visibility = View.VISIBLE
     }
 
     @Suppress("MissingPermission")
@@ -1288,62 +1311,62 @@ class MainActivity : ComponentActivity() {
                     }
                     val catInput = socket.inputStream
                     val output = socket.outputStream
-                    // Timed blocking reads avoid relying on available(), which can remain zero
-                    // while Android is still delivering RFCOMM bytes.
                     val rx = StringBuilder()
-                    var queryNumber = 0L
                     var lastFrequencyHz = -1L
-                    val faPattern = Regex("FA\\s*([0-9]{9,11})", RegexOption.IGNORE_CASE)
-                    while (catRunning && catSession == session && session == sessionId && running &&
-                        !Thread.currentThread().isInterrupted) {
-                        queryNumber++
-                        output.write("FA;".toByteArray(Charsets.US_ASCII))
-                        output.flush()
-                        val raw = StringBuilder()
-                        var foundHz: Long? = null
-                        try {
-                            while (catRunning && !Thread.currentThread().isInterrupted) {
-                                val value = catInput.read()
-                                if (value < 0) throw java.io.IOException("RFCOMM stream closed")
-                                val c = value.toChar()
-                                raw.append(if (c.isISOControl() && c.code != 13 && c.code != 10) '.' else c)
-                                rx.append(c)
-                                if (rx.length > 128) rx.delete(0, rx.length - 64)
-                                val match = faPattern.find(rx)
-                                if (match != null) {
-                                    foundHz = match.groupValues[1].toLongOrNull()
-                                    if (foundHz != null) break
-                                }
+                    var lastMode = ""
+                    var queryNumber = 0L
+                    val faPattern = Regex("FA\\s*([0-9]{6,11})", RegexOption.IGNORE_CASE)
+                    val mdPattern = Regex("MD\\s*([0-9])", RegexOption.IGNORE_CASE)
+
+                    // Separate sender keeps querying while the reader is blocked waiting for RX.
+                    val queryThread = Thread {
+                        while (catRunning && catSession == session && session == sessionId && running &&
+                            !Thread.currentThread().isInterrupted) {
+                            try {
+                                output.write("FA;MD;".toByteArray(Charsets.US_ASCII))
+                                output.flush()
+                                queryNumber++
+                                if (queryNumber == 1L || queryNumber % 10L == 0L) logEvent("CAT_QUERY session=$session n=$queryNumber commands=FA;MD;")
+                                Thread.sleep(1000)
+                            } catch (e: Exception) {
+                                if (catRunning && catSession == session) logEvent("CAT_QUERY_ERROR " + e.javaClass.simpleName + ": " + e.message)
+                                break
                             }
-                        } catch (_: java.net.SocketTimeoutException) {
-                            // Normal between CAT replies; preserve partial RX for the next query.
                         }
-                        if (raw.isNotEmpty()) {
-                            logEvent("CAT_RX session=$session query=$queryNumber bytes=${raw.length} data=${raw.toString().replace("\\r", "<CR>").replace("\\n", "<LF>").take(100)}")
-                        } else if (queryNumber == 1L || queryNumber % 10L == 0L) {
-                            logEvent("CAT_RX_TIMEOUT session=$session query=$queryNumber noBytes=true")
-                        }
-                        if (foundHz != null) {
-                            val hz = foundHz!!
-                            if (hz in 100_000L..999_999_999_999L) {
-                                if (hz != lastFrequencyHz || queryNumber % 20L == 0L) {
-                                    logEvent("CAT_FREQUENCY session=$session query=$queryNumber hz=$hz")
+                    }.apply { name = "FX4CR-CAT-query"; isDaemon = true; start() }
+
+                    try {
+                        while (catRunning && catSession == session && session == sessionId && running &&
+                            !Thread.currentThread().isInterrupted) {
+                            val value = catInput.read()
+                            if (value < 0) throw java.io.IOException("RFCOMM stream closed")
+                            val c = value.toChar()
+                            rx.append(c)
+                            if (rx.length > 256) rx.delete(0, rx.length - 128)
+                            val text = rx.toString()
+                            val fa = faPattern.findAll(text).lastOrNull()
+                            if (fa != null) {
+                                val hz = fa.groupValues[1].toLongOrNull()
+                                if (hz != null && hz in 100_000L..999_999_999_999L) {
+                                    if (hz != lastFrequencyHz) logEvent("CAT_FREQUENCY session=$session hz=$hz")
                                     lastFrequencyHz = hz
-                                }
-                                runOnUiThread {
-                                    if (catRunning && catSession == session && session == sessionId) setCatFrequency(hz)
-                                }
-                                rx.setLength(0)
-                            }
-                        } else if (queryNumber == 1L || queryNumber % 10L == 0L) {
-                            logEvent("CAT_QUERY_RETRY session=$session query=$queryNumber noValidFAReply=true rxTail=${rx.toString().takeLast(48)}")
-                            runOnUiThread {
-                                if (catRunning && catSession == session && session == sessionId && lastFrequencyHz < 0L) {
-                                    setCatStatus("OCZEKIWANIE NA CZĘSTOTLIWOŚĆ")
+                                    runOnUiThread { if (catRunning && catSession == session && session == sessionId) setCatFrequency(hz) }
                                 }
                             }
+                            val md = mdPattern.findAll(text).lastOrNull()
+                            if (md != null) {
+                                val code = md.groupValues[1]
+                                if (code != lastMode) {
+                                    lastMode = code
+                                    logEvent("CAT_MODE session=$session code=$code")
+                                    runOnUiThread { if (catRunning && catSession == session && session == sessionId) setCatMode(code) }
+                                }
+                            }
+                            if (c == ';' || c == '\\n' || c == '\\r') rx.setLength(0)
                         }
-                        Thread.sleep(180)
+                    } finally {
+                        queryThread.interrupt()
+                    }
                     }
                 } catch (e: Exception) {
                     if (catRunning && catSession == session && session == sessionId && running) {
@@ -1374,6 +1397,7 @@ class MainActivity : ComponentActivity() {
         catThread = null
         thread?.interrupt()
         if (::frequencyLabel.isInitialized) setCatStatus("OCZEKIWANIE NA CAT")
+        if (::modeLabel.isInitialized) { modeLabel.text = ""; modeLabel.visibility = View.GONE }
     }
 
     private fun stopCapture() {
@@ -1655,8 +1679,8 @@ class MainActivity : ComponentActivity() {
     }
     private class BandRangeView(context: Context, initialLow: Int, initialHigh: Int, private val changed: (Int, Int) -> Unit) : View(context) {
         private val density = resources.displayMetrics.density
-        private val trackPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(65,72,80); strokeWidth = 6f * density; strokeCap = android.graphics.Paint.Cap.ROUND }
-        private val activePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 190, 170); strokeWidth = 6f * density; strokeCap = android.graphics.Paint.Cap.ROUND }
+        private val trackPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(65,72,80); strokeWidth = 4f * density; strokeCap = android.graphics.Paint.Cap.ROUND }
+        private val activePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 190, 170); strokeWidth = 4f * density; strokeCap = android.graphics.Paint.Cap.ROUND }
         private val handlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 190, 170) }
         private var low = initialLow.coerceIn(0, 4998)
         private var high = initialHigh.coerceIn(low + 1, 5000)
@@ -1669,9 +1693,8 @@ class MainActivity : ComponentActivity() {
             super.onDraw(canvas); val y = height / 2f
             canvas.drawLine(xFor(0), y, xFor(5000), y, trackPaint)
             canvas.drawLine(xFor(low), y, xFor(high), y, activePaint)
-            canvas.drawCircle(xFor(low), y, radius, handlePaint); canvas.drawCircle(xFor(high), y, radius, handlePaint)
-            val outline = android.graphics.Paint(handlePaint).apply { color = android.graphics.Color.WHITE; style = android.graphics.Paint.Style.STROKE; strokeWidth = 2f * density }
-            canvas.drawCircle(xFor(low), y, radius, outline); canvas.drawCircle(xFor(high), y, radius, outline)
+            canvas.drawCircle(xFor(low), y, radius, handlePaint)
+            canvas.drawCircle(xFor(high), y, radius, handlePaint)
         }
         override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
             when (event.actionMasked) {
