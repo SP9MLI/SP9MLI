@@ -1183,7 +1183,6 @@ class MainActivity : ComponentActivity() {
         }.apply { name="FX4CR-Playback"; start() }
     }
     @Suppress("MissingPermission")
-    @Suppress("MissingPermission")
     private fun findCatDeviceForInput(input: AudioDeviceInfo): BluetoothDevice? {
         if (Build.VERSION.SDK_INT >= 31 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
