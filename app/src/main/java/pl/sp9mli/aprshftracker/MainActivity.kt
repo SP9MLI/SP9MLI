@@ -130,6 +130,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var monitor: CheckBox
     private lateinit var btQualityLabel: TextView
     private lateinit var btQualityBar: ProgressBar
+    private lateinit var linkStatus: TextView
     @Volatile private var btAudioInputActive = false
     @Volatile private var btAudioQuality = 0
     @Volatile private var btLastGoodReadAt = 0L
@@ -341,12 +342,22 @@ class MainActivity : ComponentActivity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(22, 18, 22, 24) }
         fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setPadding(0,8,0,6) }
         fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text=s; setOnClickListener { action() } }) }
-        root.addView(label("USTAWIENIA: WCZYTANO I ZASTOSOWANO", 13f).apply {
+        val headerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+        headerRow.addView(label("USTAWIENIA: WCZYTANO I ZASTOSOWANO", 13f).apply {
             setTextColor(android.graphics.Color.rgb(40, 150, 90))
-            setPadding(0, 0, 0, 8)
-        })
+            setPadding(0, 0, 0, 0)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        linkStatus = label("NO LINK", 13f).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            setBackgroundColor(android.graphics.Color.rgb(190, 45, 45))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        headerRow.addView(linkStatus)
+        root.addView(headerRow)
+        btQualityBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = 0 }
+        root.addView(btQualityBar, LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(7); bottomMargin = dp(8) })
+        btQualityLabel = label("", 1f).apply { visibility = View.GONE }
         root.addView(label("SP9MLI  •  FX-4CR AUDIO LAB", 23f))
-        root.addView(label("Audio capture 16 kHz PCM16  |  FFT waterfall  |  odsłuch opcjonalny", 13f))
         root.addView(label("WEJŚCIE AUDIO", 14f))
         inputSpinner = Spinner(this); root.addView(inputSpinner)
         inputSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -373,7 +384,6 @@ class MainActivity : ComponentActivity() {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
         recoveryEnabled = true
-        root.addView(label("NADZÓR ROUTINGU: AUTO RECOVERY – ZAWSZE AKTYWNY", 13f))
         monitor = CheckBox(this).apply { text = "ODSŁUCH NA GŁOŚNIKU"; isChecked = prefs.getBoolean("playback", false) }
         playback = monitor.isChecked
         root.addView(monitor)
@@ -383,9 +393,6 @@ class MainActivity : ComponentActivity() {
             saveSettings()
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
         }
-        button("ODŚWIEŻ URZĄDZENIA") { refreshDevices() }
-        button("SKANUJ BT (NIE WYMAGA START AUDIO)") { requestBluetoothScan() }
-        button("ZATRZYMAJ SKAN / RAPORT") { stopFullBluetoothScan(); showBluetoothReport(fullScanReport()) }
         button("DIAGNOSTYKA ROZWINIĘTA – URZĄDZENIA + ROUTING") {
             val report = deviceDiagnostics()
             val rec = recorder
@@ -400,8 +407,6 @@ class MainActivity : ComponentActivity() {
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
         root.addView(status); root.addView(levels)
-        button("ZAPISZ / UDOSTĘPNIJ LOG") { if (!logFile.exists()) logEvent("Eksport ręczny"); exportLog.launch("FX4CR-AudioLab-log.txt") }
-        button("WYCZYŚĆ LOG") { synchronized(logLock) { logFile.writeText("") }; logEvent("Log wyczyszczony"); Toast.makeText(this, "Log wyczyszczony", Toast.LENGTH_SHORT).show() }
         button("START AUDIO") {
             status.text = "Uruchamiam audio z bieżącymi ustawieniami…"
             requestPermission()
@@ -474,11 +479,6 @@ class MainActivity : ComponentActivity() {
         root.addView(waterfallGainSlider, LinearLayout.LayoutParams(-1, dp(58)).apply { leftMargin = dp(8); rightMargin = dp(8) })
         root.addView(label("CZĘSTOTLIWOŚĆ RADIA – CAT / Bluetooth SPP", 14f))
         frequencyLabel = label("Częstotliwość: brak połączenia", 20f)
-        root.addView(label("JAKOŚĆ ŁĄCZA AUDIO BLUETOOTH (ciągłość PCM)", 12f))
-        btQualityLabel = label("Bluetooth audio: oczekiwanie na strumień", 12f)
-        btQualityBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = 0 }
-        root.addView(btQualityBar, LinearLayout.LayoutParams(-1, dp(12)).apply { leftMargin = dp(8); rightMargin = dp(8) })
-        root.addView(btQualityLabel)
         root.addView(frequencyLabel)
         catDeviceSpinner = Spinner(this)
         root.addView(catDeviceSpinner)
@@ -489,7 +489,6 @@ class MainActivity : ComponentActivity() {
         button("ODŚWIEŻ SPAROWANE RADIA CAT") { refreshCatDevices() }
         button("POŁĄCZ / ROZŁĄCZ CAT") { if (catRunning) disconnectCat() else connectCat() }
         root.addView(label("Odczyt częstotliwości przez Bluetooth SPP (CAT Kenwood: FA;). Nie wpływa na tor audio.", 12f))
-        button("WYCZYŚĆ WODOSKAD") { waterfall.clear() }
         setContentView(ScrollView(this).apply { addView(root) })
         audioManager.registerAudioDeviceCallback(deviceCallback, handler)
         refreshDevices()
