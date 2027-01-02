@@ -910,6 +910,7 @@ class MainActivity : ComponentActivity() {
         val r=16000
         val encoding=AudioFormat.ENCODING_PCM_16BIT
         val min=AudioRecord.getMinBufferSize(r,AudioFormat.CHANNEL_IN_MONO,encoding)
+        val bufferBytes=max(min*2,r*2)
         logEvent("RECORDER_CONFIG session=$session rate=$r encoding=PCM16 minBuffer=$min")
         if(min<=0) {
             logEvent("RECORDER_CREATE_FAILED session=$session minBufferSize=$min")
@@ -920,7 +921,7 @@ class MainActivity : ComponentActivity() {
         val rec=try {
             AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(r).setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(encoding).build())
-                .setBufferSizeInBytes(max(min*2,r*2)).build()
+                .setBufferSizeInBytes(bufferBytes).build()
         } catch(e:Exception) {
             logEvent("RECORDER_CREATE_FAILED session=$session ${e.javaClass.simpleName}: ${e.message}")
             status.text="Błąd tworzenia AudioRecord: " + e.message
@@ -947,32 +948,65 @@ class MainActivity : ComponentActivity() {
         try {
             if(session != sessionId) { rec.release(); logEvent("RECORDER_RELEASE stale-before-start session=$session"); return }
             recorder=rec
-            logEvent("RECORDER_CREATED session=$session rate=$rate state=${rec.state} bufferBytes=${max(min*2,r*2)}")
+            logEvent("RECORDER_CREATED session=$session rate=$rate state=${rec.state} bufferBytes=$bufferBytes")
             rec.startRecording()
             if(rec.recordingState!=AudioRecord.RECORDSTATE_RECORDING) error("AudioRecord nie rozpoczął nagrywania")
             if(session != sessionId) { try { rec.stop() } catch(_:Exception) {}; rec.release(); return }
-            running=true
-            waterfall.setLinkLost(false)
-            captureStartedAt = android.os.SystemClock.elapsedRealtime()
-            lastPositiveReadAt = 0L
-            // Preserve the known-working Bluetooth capture and waterfall path.
-            waterfall.sampleRate=rate
-            routeWatchActive=true; handler.removeCallbacks(routeWatch); handler.post(routeWatch)
-            logEvent("CAPTURE_STARTED session=$session rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"} mode=${audioManager.mode}")
-            rec.addOnRoutingChangedListener({ changed ->
-                logEvent("INPUT_ROUTING_CALLBACK session=$session routed=${changed.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
-            }, handler)
-            status.text="RECORDING • ${typeName(input)} • $rate Hz • szczegółowa diagnostyka aktywna"
-            playbackQueue.clear(); fftQueue.clear()
-            if(fftWorker?.isAlive != true) fftWorker=Thread { fftLoop() }.apply { name="FX4CR-FFT"; start() }
-            worker=Thread { captureLoop(session,rec) }.apply { name="FX4CR-Capture"; start() }
-            if (playback) updatePlaybackRoute()
-            diagnosticActive=true; handler.removeCallbacks(diagnostic); handler.post(diagnostic)
+
+            if (input.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                // Do not read a single sample until Android confirms that the actual
+                // AudioRecord route is the exact Bluetooth endpoint selected by Start.
+                status.text = "Weryfikuję wejście Bluetooth — mikrofon telefonu jest zablokowany…"
+                handler.postDelayed({
+                    if (session != sessionId || recorder !== rec || isFinishing) return@postDelayed
+                    val actual = rec.routedDevice
+                    if (actual == null || !matchesSavedInput(actual, selectedInputName)) {
+                        logEvent("BT_ROUTE_VERIFY_FAILED session=$session requested=$selectedInputName actual=${actual?.let { typeName(it) } ?: "NULL/UNKNOWN"}; refusing microphone fallback")
+                        updateLinkStatus(false)
+                        waterfall.setLinkLost(true)
+                        status.text = "NO LINK • nie potwierdzono wejścia Bluetooth; mikrofon telefonu zablokowany."
+                        stopCapture()
+                    } else {
+                        logEvent("BT_ROUTE_VERIFY_OK session=$session actual=${typeName(actual)}")
+                        activateCapture(rec,input,output,session,bufferBytes)
+                    }
+                }, 700)
+            } else {
+                activateCapture(rec,input,output,session,bufferBytes)
+            }
         } catch(e:Exception) {
             logEvent("RECORDER_START_EXCEPTION session=$session ${e.javaClass.simpleName}: ${e.message}")
-            status.text="Błąd startu: ${e.message}"
+            status.text="Błąd startu: " + e.message
             if(session==sessionId) stopCapture()
         }
+    }
+
+    private fun activateCapture(rec:AudioRecord, input:AudioDeviceInfo, output:AudioDeviceInfo?, session:Long, bufferBytes:Int) {
+        if (session != sessionId || recorder !== rec || isFinishing) {
+            logEvent("ACTIVATE_CAPTURE_ABORT stale session=$session current=$sessionId")
+            return
+        }
+        running=true
+        waterfall.setLinkLost(false)
+        captureStartedAt = android.os.SystemClock.elapsedRealtime()
+        lastPositiveReadAt = 0L
+        waterfall.sampleRate=rate
+        routeWatchActive=true
+        handler.removeCallbacks(routeWatch)
+        handler.post(routeWatch)
+        logEvent("CAPTURE_STARTED session=$session rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"} mode=${audioManager.mode}")
+        rec.addOnRoutingChangedListener({ changed ->
+            logEvent("INPUT_ROUTING_CALLBACK session=$session routed=${changed.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
+        }, handler)
+        status.text="RECORDING • ${typeName(input)} • $rate Hz • wejście potwierdzone"
+        playbackQueue.clear()
+        fftQueue.clear()
+        if(fftWorker?.isAlive != true) fftWorker=Thread { fftLoop() }.apply { name="FX4CR-FFT"; start() }
+        worker=Thread { captureLoop(session,rec) }.apply { name="FX4CR-Capture"; start() }
+        if (playback) updatePlaybackRoute()
+        diagnosticActive=true
+        handler.removeCallbacks(diagnostic)
+        handler.post(diagnostic)
     }
 
     private fun offerLatest(queue: ArrayBlockingQueue<ShortArray>, data: ShortArray) {
