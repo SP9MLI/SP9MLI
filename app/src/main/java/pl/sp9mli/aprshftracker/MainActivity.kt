@@ -48,6 +48,8 @@ class MainActivity : ComponentActivity() {
     private var catThread: Thread? = null
     private lateinit var frequencyLabel: TextView
     private lateinit var modeLabel: TextView
+    @Volatile private var catFrequencyHz = 0L
+    @Volatile private var catModeCode = ""
     private val catSppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val btProfileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
@@ -1225,6 +1227,8 @@ class MainActivity : ComponentActivity() {
         frequencyLabel.setTextColor(android.graphics.Color.rgb(50, 220, 135))
         frequencyLabel.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD))
         frequencyLabel.letterSpacing = 0.02f
+        catFrequencyHz = hz
+        if (::waterfall.isInitialized) waterfall.setRadioFrequency(hz)
     }
 
     private fun setCatMode(code: String) {
@@ -1234,6 +1238,8 @@ class MainActivity : ComponentActivity() {
             "6" -> "FSK"; "7" -> "CW-R"; "8" -> "DATA"; "9" -> "FSK-R"; else -> "MD$code"
         }
         modeLabel.visibility = View.VISIBLE
+        catModeCode = code.trim()
+        if (::waterfall.isInitialized) waterfall.setLsbMode(catModeCode == "1")
     }
 
     @Suppress("MissingPermission")
@@ -1438,6 +1444,9 @@ class MainActivity : ComponentActivity() {
         val thread = catThread
         catThread = null
         thread?.interrupt()
+        catFrequencyHz = 0L
+        catModeCode = ""
+        if (::waterfall.isInitialized) { waterfall.setRadioFrequency(0L); waterfall.setLsbMode(false) }
         if (::frequencyLabel.isInitialized) setCatStatus("OCZEKIWANIE NA CAT")
         if (::modeLabel.isInitialized) { modeLabel.text = ""; modeLabel.visibility = View.GONE }
     }
@@ -1528,8 +1537,19 @@ class MainActivity : ComponentActivity() {
         @Volatile var maxHz=4000
             set(value) { field=value.coerceAtLeast(minHz+1); resetAnalysis() }
         @Volatile var gainDb=0
+        @Volatile private var radioFrequencyHz=0L
+        @Volatile private var lsbMode=false
         @Volatile private var linkLost=false
         private val linkLostPaint=android.graphics.Paint().apply { color=android.graphics.Color.RED; strokeWidth=2f; isAntiAlias=false }
+        private val rulerBackground=android.graphics.Paint().apply { color=android.graphics.Color.argb(218, 5, 15, 17) }
+        private val rulerText=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color=android.graphics.Color.rgb(177, 225, 207); textAlign=android.graphics.Paint.Align.CENTER; typeface=android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        }
+        private val rulerTick=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color=android.graphics.Color.rgb(88, 205, 157); strokeWidth=resources.displayMetrics.density }
+        private val rulerMajorTick=android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color=android.graphics.Color.rgb(130, 239, 188); strokeWidth=1.5f*resources.displayMetrics.density }
+
+        fun setRadioFrequency(hz:Long) { radioFrequencyHz=hz.coerceAtLeast(0L); postInvalidate() }
+        fun setLsbMode(lsb:Boolean) { lsbMode=lsb; postInvalidate() }
 
         fun setLinkLost(lost:Boolean) {
             linkLost=lost
@@ -1693,12 +1713,53 @@ class MainActivity : ComponentActivity() {
                     canvas.drawRect(x*cw,r*rh,(x+1)*cw+1,(r+1)*rh+1,paint)
                 }
             }
-            paint.color=android.graphics.Color.WHITE
-            paint.textSize=12*resources.displayMetrics.scaledDensity
-            canvas.drawText("${minHz} Hz",8f,height-8f,paint)
-            canvas.drawText("${(minHz+maxHz)/2} Hz",width/2f-25,height-8f,paint)
-            canvas.drawText("${maxHz} Hz",width-65f,height-8f,paint)
+            drawFrequencyRuler(canvas)
             if (linkLost) canvas.drawRect(0f, height.toFloat()-2f, width.toFloat(), height.toFloat(), linkLostPaint)
+        }
+
+        private fun drawFrequencyRuler(canvas:android.graphics.Canvas) {
+            val baseHz=radioFrequencyHz
+            if (baseHz <= 0L || width <= 0 || maxHz <= minHz) return
+            val density=resources.displayMetrics.density
+            val bandHeight=27f*density
+            val usableWidth=width.toFloat()
+            val span=(maxHz-minHz).coerceAtLeast(1)
+            val candidates=intArrayOf(100,200,500,1000,2000,5000)
+            val textSize=10f*resources.displayMetrics.scaledDensity
+            rulerText.textSize=textSize
+            val minLabelGap=max(52f*density, rulerText.measureText("−0000")+18f*density)
+            val step=candidates.firstOrNull { usableWidth*it/span >= minLabelGap } ?: candidates.last()
+            canvas.drawRect(0f,0f,usableWidth,bandHeight,rulerBackground)
+            val axisY=bandHeight-1.5f*density
+            canvas.drawLine(0f,axisY,usableWidth,axisY,rulerTick)
+            val first=((minHz+step-1)/step)*step
+            var hz=first
+            var previousRight=-Float.MAX_VALUE
+            while(hz<=maxHz) {
+                val x=(hz-minHz).toFloat()/span*usableWidth
+                val isZero=hz==0
+                val tickPaint=if(isZero) rulerMajorTick else rulerTick
+                val tickTop=if(isZero) 5f*density else 11f*density
+                canvas.drawLine(x,tickTop,x,bandHeight+7f*density,tickPaint)
+                val signedOffset=if(lsbMode) -hz else hz
+                val label=when {
+                    signedOffset==0 -> "0"
+                    abs(signedOffset)>=1000 -> (if(signedOffset>0) "+" else "−") + String.format(Locale.US,"%.1fk",abs(signedOffset)/1000.0)
+                    else -> (if(signedOffset>0) "+" else "−") + abs(signedOffset).toString()
+                }
+                val labelWidth=rulerText.measureText(label)
+                val left=(x-labelWidth/2f).coerceAtLeast(3f*density)
+                val right=(left+labelWidth).coerceAtMost(usableWidth-3f*density)
+                if(left>=previousRight+5f*density || hz==first) {
+                    canvas.drawText(label,(left+right)/2f,15f*density,rulerText)
+                    previousRight=right
+                }
+                hz+=step
+            }
+            rulerText.textAlign=android.graphics.Paint.Align.RIGHT
+            rulerText.textSize=8f*resources.displayMetrics.scaledDensity
+            canvas.drawText(if(lsbMode) "LSB · Hz" else "USB · Hz",usableWidth-4f*density,bandHeight-4f*density,rulerText)
+            rulerText.textAlign=android.graphics.Paint.Align.CENTER
         }
 
         private fun heat(v:Float):Int {
