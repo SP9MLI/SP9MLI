@@ -1314,7 +1314,7 @@ class MainActivity : ComponentActivity() {
                         if (foundHz != null) {
                             val hz = foundHz!!
                             if (hz in 100_000L..999_999_999_999L) {
-                                val mhz = "%.5f".format(Locale.US, hz / 1_000_000.0)
+                                val mhz = "%.5f MHz".format(Locale.US, hz / 1_000_000.0)
                                 if (hz != lastFrequencyHz || queryNumber % 20L == 0L) {
                                     logEvent("CAT_FREQUENCY session=$session query=$queryNumber hz=$hz")
                                     lastFrequencyHz = hz
