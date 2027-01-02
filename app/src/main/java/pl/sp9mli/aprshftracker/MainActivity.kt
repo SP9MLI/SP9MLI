@@ -422,7 +422,7 @@ class MainActivity : ComponentActivity() {
         btQualityLabel = label("", 1f).apply { visibility = View.GONE }
         root.addView(label("SP9MLI  •  FX-4CR AUDIO LAB", 23f))
         root.addView(label("WEJŚCIE AUDIO", 14f))
-        inputSpinner = Spinner(this); root.addView(inputSpinner)
+        inputSpinner = Spinner(this).apply { setBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.rgb(130,140,150))) }; root.addView(inputSpinner)
         inputSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (inputs.isNotEmpty() && !restoringDeviceSelection) {
@@ -434,7 +434,7 @@ class MainActivity : ComponentActivity() {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
         root.addView(label("WYJŚCIE AUDIO", 14f))
-        outputSpinner = Spinner(this); root.addView(outputSpinner)
+        outputSpinner = Spinner(this).apply { setBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.rgb(130,140,150))) }; root.addView(outputSpinner)
         outputSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (outputs.isNotEmpty() && !restoringDeviceSelection) {
@@ -757,6 +757,8 @@ class MainActivity : ComponentActivity() {
                 override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View = styledDeviceView(position, convertView)
                 private fun styledDeviceView(position: Int, convertView: View?): View {
                     val v = (convertView as? TextView) ?: TextView(this@MainActivity).apply { setPadding(dp(12), dp(10), dp(12), dp(10)); textSize = 14f }
+                    v.setTextColor(android.graphics.Color.rgb(235,239,244))
+                    v.setBackgroundColor(android.graphics.Color.rgb(24,28,34))
                     val name = typeName(getItem(position)!!)
                     val span = android.text.SpannableString(name)
                     var at = name.indexOf("FX-4", ignoreCase = true)
@@ -769,6 +771,8 @@ class MainActivity : ComponentActivity() {
                 private fun styledDeviceView(position: Int, convertView: View?): View {
                     val v = (convertView as? TextView) ?: TextView(this@MainActivity).apply { setPadding(dp(12), dp(10), dp(12), dp(10)) }
                     v.textSize = 14f
+                    v.setTextColor(android.graphics.Color.rgb(235,239,244))
+                    v.setBackgroundColor(android.graphics.Color.rgb(24,28,34))
                     v.text = typeName(getItem(position)!!)
                     return v
                 }
