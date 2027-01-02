@@ -9,8 +9,8 @@ android {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
         targetSdk = 29
-        versionCode = 67
-        versionName = "0.9.20-cat-polling"
+        versionCode = 68
+        versionName = "0.9.21-cat-waterfall-ruler"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
