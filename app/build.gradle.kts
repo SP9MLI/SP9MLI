@@ -9,8 +9,8 @@ android {
         applicationId = "pl.sp9mli.aprshftracker"
         minSdk = 26
         targetSdk = 29
-        versionCode = 66
-        versionName = "0.9.19-cat-polling"
+        versionCode = 67
+        versionName = "0.9.20-cat-polling"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
