@@ -1292,81 +1292,116 @@ class MainActivity : ComponentActivity() {
             setCatStatus("CAT: nie znaleziono sparowanego urządzenia")
             return
         }
+
         catSession = session
         catRunning = true
         setCatStatus("ŁĄCZENIE CAT…")
         logEvent("CAT_AUTO_START session=$session device=${device.name} address=${device.address}")
+
         catThread = Thread {
             while (catRunning && catSession == session && session == sessionId && running &&
                 !Thread.currentThread().isInterrupted) {
                 var socket: BluetoothSocket? = null
+                var queryThread: Thread? = null
+                val queryActive = java.util.concurrent.atomic.AtomicBoolean(false)
                 try {
                     socket = device.createRfcommSocketToServiceRecord(catSppUuid)
                     catSocket = socket
                     socket.connect()
                     if (!catRunning || catSession != session || session != sessionId || !running) break
+
                     logEvent("CAT_CONNECTED session=$session name=${device.name} address=${device.address}")
                     runOnUiThread {
                         if (catRunning && catSession == session) setCatStatus("OCZEKIWANIE NA CZĘSTOTLIWOŚĆ")
                     }
+
                     val catInput = socket.inputStream
                     val output = socket.outputStream
-                    val rx = StringBuilder()
-                    var lastFrequencyHz = -1L
-                    var lastMode = ""
-                    var queryNumber = 0L
-                    val faPattern = Regex("FA\\s*([0-9]{6,11})", RegexOption.IGNORE_CASE)
-                    val mdPattern = Regex("MD\\s*([0-9])", RegexOption.IGNORE_CASE)
+                    val lastRxAt = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime())
+                    val queryNumber = java.util.concurrent.atomic.AtomicLong(0L)
+                    queryActive.set(true)
 
-                    // Separate sender keeps querying while the reader is blocked waiting for RX.
-                    val queryThread = Thread {
-                        while (catRunning && catSession == session && session == sessionId && running &&
-                            !Thread.currentThread().isInterrupted) {
+                    // Polling runs independently from the blocking RFCOMM reader.
+                    // Therefore a missing first reply never prevents the next FA/MD request.
+                    queryThread = Thread {
+                        while (queryActive.get() && catRunning && catSession == session &&
+                            session == sessionId && running && !Thread.currentThread().isInterrupted) {
                             try {
+                                val n = queryNumber.incrementAndGet()
                                 output.write("FA;MD;".toByteArray(Charsets.US_ASCII))
                                 output.flush()
-                                queryNumber++
-                                if (queryNumber == 1L || queryNumber % 10L == 0L) logEvent("CAT_QUERY session=$session n=$queryNumber commands=FA;MD;")
-                                Thread.sleep(1000)
+                                if (n == 1L || n % 10L == 0L) {
+                                    logEvent("CAT_QUERY session=$session n=$n commands=FA;MD;")
+                                }
+                                val silentMs = android.os.SystemClock.elapsedRealtime() - lastRxAt.get()
+                                if (silentMs > 8000L) {
+                                    logEvent("CAT_RX_WATCHDOG session=$session silenceMs=$silentMs reconnect=true")
+                                    try { socket.close() } catch (_: Exception) {}
+                                    break
+                                }
+                                Thread.sleep(800L)
                             } catch (e: Exception) {
-                                if (catRunning && catSession == session) logEvent("CAT_QUERY_ERROR " + e.javaClass.simpleName + ": " + e.message)
+                                if (queryActive.get() && catRunning && catSession == session) {
+                                    logEvent("CAT_QUERY_ERROR ${e.javaClass.simpleName}: ${e.message}")
+                                }
+                                try { socket.close() } catch (_: Exception) {}
                                 break
                             }
                         }
                     }.apply { name = "FX4CR-CAT-query"; isDaemon = true; start() }
 
-                    try {
-                        while (catRunning && catSession == session && session == sessionId && running &&
-                            !Thread.currentThread().isInterrupted) {
-                            val value = catInput.read()
-                            if (value < 0) throw java.io.IOException("RFCOMM stream closed")
-                            val c = value.toChar()
-                            rx.append(c)
-                            if (rx.length > 256) rx.delete(0, rx.length - 128)
-                            val text = rx.toString()
-                            val fa = faPattern.findAll(text).lastOrNull()
+                    val rx = StringBuilder()
+                    val faPattern = Regex("FA\\s*([0-9]{6,11})", RegexOption.IGNORE_CASE)
+                    val mdPattern = Regex("MD\\s*([0-9])", RegexOption.IGNORE_CASE)
+                    var lastFrequencyHz = -1L
+                    var lastMode = ""
+
+                    while (catRunning && catSession == session && session == sessionId && running &&
+                        !Thread.currentThread().isInterrupted) {
+                        val value = catInput.read()
+                        if (value < 0) throw java.io.IOException("RFCOMM stream closed")
+                        lastRxAt.set(android.os.SystemClock.elapsedRealtime())
+                        val c = value.toChar()
+                        if (c == ';') {
+                            val frame = rx.toString()
+                            rx.setLength(0)
+                            val fa = faPattern.find(frame)
                             if (fa != null) {
-                                val hz = fa.groupValues[1].toLongOrNull()
-                                if (hz != null && hz in 100_000L..999_999_999_999L) {
-                                    if (hz != lastFrequencyHz) logEvent("CAT_FREQUENCY session=$session hz=$hz")
-                                    lastFrequencyHz = hz
-                                    runOnUiThread { if (catRunning && catSession == session && session == sessionId) setCatFrequency(hz) }
+                                var hz = fa.groupValues[1].toLongOrNull()
+                                // FX-4CR firmware may return the HF frequency with one
+                                // omitted trailing zero (e.g. 715000 instead of 7150000).
+                                if (hz != null && hz in 100_000L until 1_000_000L) hz *= 10L
+                                if (hz != null && hz in 100_000L..999_999_999L) {
+                                    if (hz != lastFrequencyHz) {
+                                        logEvent("CAT_FREQUENCY session=$session query=${queryNumber.get()} hz=$hz")
+                                        lastFrequencyHz = hz
+                                    }
+                                    val stableHz = hz
+                                    runOnUiThread {
+                                        if (catRunning && catSession == session && session == sessionId) {
+                                            setCatFrequency(stableHz)
+                                        }
+                                    }
+                                } else {
+                                    logEvent("CAT_INVALID_FREQUENCY session=$session frame=${frame.take(48)}")
                                 }
                             }
-                            val md = mdPattern.findAll(text).lastOrNull()
+                            val md = mdPattern.find(frame)
                             if (md != null) {
                                 val code = md.groupValues[1]
                                 if (code != lastMode) {
                                     lastMode = code
                                     logEvent("CAT_MODE session=$session code=$code")
-                                    runOnUiThread { if (catRunning && catSession == session && session == sessionId) setCatMode(code) }
+                                    runOnUiThread {
+                                        if (catRunning && catSession == session && session == sessionId) setCatMode(code)
+                                    }
                                 }
                             }
-                            if (c == ';' || c == '\\n' || c == '\\r') rx.setLength(0)
+                            if (frame.isNotBlank()) logEvent("CAT_RX session=$session data=${frame.take(80)}")
+                        } else if (c != '\\r' && c != '\\n') {
+                            rx.append(c)
+                            if (rx.length > 128) rx.delete(0, rx.length - 64)
                         }
-                    } finally {
-                        queryThread.interrupt()
-                    }
                     }
                 } catch (e: Exception) {
                     if (catRunning && catSession == session && session == sessionId && running) {
@@ -1376,11 +1411,17 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 } finally {
+                    queryActive.set(false)
+                    try { queryThread?.interrupt() } catch (_: Exception) {}
                     try { socket?.close() } catch (_: Exception) {}
                     if (catSocket === socket) catSocket = null
                 }
+
                 if (catRunning && catSession == session && session == sessionId && running) {
-                    try { Thread.sleep(1800) } catch (_: InterruptedException) { break }
+                    runOnUiThread {
+                        if (catRunning && catSession == session && session == sessionId) setCatStatus("PONAWIAM CAT…")
+                    }
+                    try { Thread.sleep(1200L) } catch (_: InterruptedException) { break }
                 }
             }
             logEvent("CAT_WORKER_EXIT session=$session")
@@ -1687,6 +1728,7 @@ class MainActivity : ComponentActivity() {
         private var activeHandle = 0
         private val radius = 17f * density
         private val hitRadius = 30f * density
+        init { setPadding((17f * density).toInt(), 0, (17f * density).toInt(), 0) }
         private fun xFor(value: Int): Float = paddingLeft + (width - paddingLeft - paddingRight).toFloat() * value / 5000f
         private fun valueFor(x: Float): Int = (((x - paddingLeft) / (width - paddingLeft - paddingRight).toFloat().coerceAtLeast(1f)) * 5000f).toInt().coerceIn(0, 5000)
         override fun onDraw(canvas: android.graphics.Canvas) {
