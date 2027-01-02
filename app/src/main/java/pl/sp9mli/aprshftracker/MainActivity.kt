@@ -749,13 +749,14 @@ class MainActivity : ComponentActivity() {
         return "WEJŚCIA AUDIO\\n" + inputsText + "\\n\\nWYJŚCIA AUDIO\\n" + outputsText + "\\n\\nURZĄDZENIA KOMUNIKACYJNE\\n" + comm
     }
 
+    private fun isFx4Endpoint(device: AudioDeviceInfo): Boolean {
+        val name = device.productName.toString().uppercase(Locale.ROOT)
+        val compact = name.filter { it.isLetterOrDigit() }
+        return Regex("FX[-_ ]?4").containsMatchIn(name) || compact.contains("FX4")
+    }
+
     private fun refreshDevices() {
         val all=audioManager.getDevices(AudioManager.GET_DEVICES_ALL).toList()
-        fun isFx4Endpoint(device: AudioDeviceInfo): Boolean {
-            val name = device.productName.toString().uppercase(Locale.ROOT)
-            val compact = name.filter { it.isLetterOrDigit() }
-            return Regex("FX[-_ ]?4").containsMatchIn(name) || compact.contains("FX4")
-        }
         val newInputs=all.filter{it.isSource}.sortedWith(
             compareBy<AudioDeviceInfo> { !isFx4Endpoint(it) }
                 .thenBy { it.productName.toString().uppercase(Locale.ROOT) }
@@ -777,13 +778,16 @@ class MainActivity : ComponentActivity() {
                     val v = (convertView as? TextView) ?: TextView(this@MainActivity).apply { setPadding(dp(12), dp(10), dp(12), dp(10)); textSize = 14f }
                     v.setTextColor(android.graphics.Color.rgb(235,239,244))
                     v.setBackgroundColor(android.graphics.Color.rgb(24,28,34))
-                    val name = typeName(getItem(position)!!)
-                    val span = android.text.SpannableString(name)
-                    val fxPattern = Regex("FX[-_ ]?4", RegexOption.IGNORE_CASE)
-                    fxPattern.findAll(name).forEach { match ->
-                        span.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), match.range.first, match.range.last + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    }
-                    v.text = span
+                    val device = getItem(position)!!
+                    val name = typeName(device)
+                    // Keep every FX-4 endpoint at the top and emphasize the complete row,
+                    // not only the matching substring, in both collapsed and expanded spinner states.
+                    val isFx4 = isFx4Endpoint(device)
+                    v.typeface = android.graphics.Typeface.create(
+                        "sans-serif",
+                        if (isFx4) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL
+                    )
+                    v.text = name
                     return v
                 }
             }
