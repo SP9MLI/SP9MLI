@@ -482,10 +482,12 @@ class MainActivity : ComponentActivity() {
         root.addView(audioButtons)
 
         root.addView(label("CZĘSTOTLIWOŚĆ RADIA", 13f))
-        frequencyLabel = label("— MHz", 24f).apply {
+        frequencyLabel = label("—.-----", 32f).apply {
             gravity = android.view.Gravity.CENTER
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(0, dp(3), 0, dp(9))
+            setTextColor(android.graphics.Color.rgb(50, 220, 135))
+            setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD))
+            letterSpacing = 0.06f
+            setPadding(0, dp(5), 0, dp(11))
         }
         root.addView(frequencyLabel)
 
@@ -734,7 +736,16 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshDevices() {
         val all=audioManager.getDevices(AudioManager.GET_DEVICES_ALL).toList()
-        val newInputs=all.filter{it.isSource}.sortedWith(compareBy<AudioDeviceInfo> { !it.productName.toString().contains("FX-4", ignoreCase=true) }.thenBy { it.productName.toString() })
+        fun isFx4Endpoint(device: AudioDeviceInfo): Boolean {
+            val name = device.productName.toString().uppercase(Locale.ROOT)
+            val compact = name.filter { it.isLetterOrDigit() }
+            return Regex("FX[-_ ]?4").containsMatchIn(name) || compact.contains("FX4")
+        }
+        val newInputs=all.filter{it.isSource}.sortedWith(
+            compareBy<AudioDeviceInfo> { !isFx4Endpoint(it) }
+                .thenBy { it.productName.toString().uppercase(Locale.ROOT) }
+                .thenBy { it.id }
+        )
         val newOutputs=all.filter{it.isSink}
         val signature=(newInputs.map { "${it.id}:${it.type}:${it.productName}" } + listOf("|") + newOutputs.map { "${it.id}:${it.type}:${it.productName}" }).joinToString(";")
         if (signature == lastAudioDeviceSignature) return
@@ -753,8 +764,10 @@ class MainActivity : ComponentActivity() {
                     v.setBackgroundColor(android.graphics.Color.rgb(24,28,34))
                     val name = typeName(getItem(position)!!)
                     val span = android.text.SpannableString(name)
-                    var at = name.indexOf("FX-4", ignoreCase = true)
-                    while (at >= 0) { span.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), at, at + 4, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); at = name.indexOf("FX-4", at + 4, ignoreCase = true) }
+                    val fxPattern = Regex("FX[-_ ]?4", RegexOption.IGNORE_CASE)
+                    fxPattern.findAll(name).forEach { match ->
+                        span.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), match.range.first, match.range.last + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
                     v.text = span
                     return v
                 }
@@ -1253,43 +1266,78 @@ class MainActivity : ComponentActivity() {
                     if (!catRunning || catSession != session || session != sessionId || !running) break
                     logEvent("CAT_CONNECTED session=$session name=${device.name} address=${device.address}")
                     runOnUiThread {
-                        if (catRunning && catSession == session) frequencyLabel.text = "CAT połączony • oczekiwanie…"
+                        if (catRunning && catSession == session) frequencyLabel.text = "OCZEKIWANIE NA CZĘSTOTLIWOŚĆ"
                     }
                     val catInput = socket.inputStream
                     val output = socket.outputStream
+                    val rx = StringBuilder()
+                    var queryNumber = 0L
+                    var lastFrequencyHz = -1L
                     while (catRunning && catSession == session && session == sessionId && running &&
                         !Thread.currentThread().isInterrupted) {
+                        queryNumber++
+                        // Poll continuously; retain fragmented bytes and accept a complete FA
+                        // payload even when the bridge omits its semicolon terminator.
                         output.write("FA;".toByteArray(Charsets.US_ASCII))
                         output.flush()
-                        val response = StringBuilder()
-                        val deadline = android.os.SystemClock.elapsedRealtime() + 1200
-                        while (catRunning && android.os.SystemClock.elapsedRealtime() < deadline) {
-                            if (catInput.available() > 0) {
+                        val deadline = android.os.SystemClock.elapsedRealtime() + 900L
+                        var foundHz: Long? = null
+                        while (catRunning && android.os.SystemClock.elapsedRealtime() < deadline &&
+                            !Thread.currentThread().isInterrupted) {
+                            var consumed = false
+                            while (catInput.available() > 0) {
                                 val ch = catInput.read()
-                                if (ch < 0 || ch == 59) break
+                                if (ch < 0) break
+                                consumed = true
                                 val c = ch.toChar()
-                                if (c.isDigit() || c == 'F' || c == 'A') response.append(c)
-                            } else Thread.sleep(15)
+                                if (c == ';' || c == '\\r' || c == '\\n') {
+                                    val frame = rx.toString()
+                                    rx.setLength(0)
+                                    val match = Regex("FA\\s*([0-9]{9,11})", RegexOption.IGNORE_CASE).find(frame)
+                                    if (match != null) {
+                                        foundHz = match.groupValues[1].toLongOrNull()
+                                        if (foundHz != null) break
+                                    }
+                                } else if (c.isDigit() || c == 'F' || c == 'A' || c.isWhitespace()) {
+                                    rx.append(c)
+                                    if (rx.length > 64) rx.delete(0, rx.length - 32)
+                                    val match = Regex("FA\\s*([0-9]{9,11})", RegexOption.IGNORE_CASE).find(rx)
+                                    if (match != null) {
+                                        foundHz = match.groupValues[1].toLongOrNull()
+                                        if (foundHz != null) { rx.setLength(0); break }
+                                    }
+                                } else rx.setLength(0)
+                            }
+                            if (foundHz != null) break
+                            if (!consumed) Thread.sleep(12)
                         }
-                        val raw = response.toString()
-                        val digits = raw.removePrefix("FA").filter { it.isDigit() }
-                        if (digits.length >= 9) {
-                            val hz = digits.toLongOrNull()
-                            if (hz != null) {
-                                val mhz = "%.6f MHz".format(Locale.US, hz / 1_000_000.0)
+                        if (foundHz != null) {
+                            val hz = foundHz!!
+                            if (hz in 100_000L..999_999_999_999L) {
+                                val mhz = "%.5f".format(Locale.US, hz / 1_000_000.0)
+                                if (hz != lastFrequencyHz || queryNumber % 20L == 0L) {
+                                    logEvent("CAT_FREQUENCY session=$session query=$queryNumber hz=$hz")
+                                    lastFrequencyHz = hz
+                                }
                                 runOnUiThread {
                                     if (catRunning && catSession == session && session == sessionId) frequencyLabel.text = mhz
                                 }
-                                logEvent("CAT_FREQUENCY session=$session raw=$raw hz=$hz")
                             }
-                        } else if (raw.isNotEmpty()) logEvent("CAT_UNPARSED session=$session response=$raw")
-                        Thread.sleep(250)
+                        } else if (queryNumber == 1L || queryNumber % 10L == 0L) {
+                            logEvent("CAT_QUERY_RETRY session=$session query=$queryNumber noValidFAReply=true")
+                            runOnUiThread {
+                                if (catRunning && catSession == session && session == sessionId && lastFrequencyHz < 0L) {
+                                    frequencyLabel.text = "OCZEKIWANIE NA CZĘSTOTLIWOŚĆ"
+                                }
+                            }
+                        }
+                        Thread.sleep(180)
                     }
                 } catch (e: Exception) {
                     if (catRunning && catSession == session && session == sessionId && running) {
                         logEvent("CAT_ERROR session=$session ${e.javaClass.simpleName}: ${e.message}")
                         runOnUiThread {
-                            if (catRunning && catSession == session) frequencyLabel.text = "CAT: ponawiam połączenie…"
+                            if (catRunning && catSession == session) frequencyLabel.text = "CAT: PONAWIAM POŁĄCZENIE…"
                         }
                     }
                 } finally {
@@ -1297,7 +1345,7 @@ class MainActivity : ComponentActivity() {
                     if (catSocket === socket) catSocket = null
                 }
                 if (catRunning && catSession == session && session == sessionId && running) {
-                    try { Thread.sleep(2500) } catch (_: InterruptedException) { break }
+                    try { Thread.sleep(1800) } catch (_: InterruptedException) { break }
                 }
             }
             logEvent("CAT_WORKER_EXIT session=$session")
