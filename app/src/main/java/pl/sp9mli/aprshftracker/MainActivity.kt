@@ -1305,9 +1305,10 @@ class MainActivity : ComponentActivity() {
                 var queryThread: Thread? = null
                 val queryActive = java.util.concurrent.atomic.AtomicBoolean(false)
                 try {
-                    socket = device.createRfcommSocketToServiceRecord(catSppUuid)
-                    catSocket = socket
-                    socket.connect()
+                    val activeSocket = device.createRfcommSocketToServiceRecord(catSppUuid)
+                    socket = activeSocket
+                    catSocket = activeSocket
+                    activeSocket.connect()
                     if (!catRunning || catSession != session || session != sessionId || !running) break
 
                     logEvent("CAT_CONNECTED session=$session name=${device.name} address=${device.address}")
@@ -1315,8 +1316,8 @@ class MainActivity : ComponentActivity() {
                         if (catRunning && catSession == session) setCatStatus("OCZEKIWANIE NA CZĘSTOTLIWOŚĆ")
                     }
 
-                    val catInput = socket.inputStream
-                    val output = socket.outputStream
+                    val catInput = activeSocket.inputStream
+                    val output = activeSocket.outputStream
                     val lastRxAt = java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime())
                     val queryNumber = java.util.concurrent.atomic.AtomicLong(0L)
                     queryActive.set(true)
@@ -1336,7 +1337,7 @@ class MainActivity : ComponentActivity() {
                                 val silentMs = android.os.SystemClock.elapsedRealtime() - lastRxAt.get()
                                 if (silentMs > 8000L) {
                                     logEvent("CAT_RX_WATCHDOG session=$session silenceMs=$silentMs reconnect=true")
-                                    try { socket.close() } catch (_: Exception) {}
+                                    try { activeSocket.close() } catch (_: Exception) {}
                                     break
                                 }
                                 Thread.sleep(800L)
@@ -1344,7 +1345,7 @@ class MainActivity : ComponentActivity() {
                                 if (queryActive.get() && catRunning && catSession == session) {
                                     logEvent("CAT_QUERY_ERROR ${e.javaClass.simpleName}: ${e.message}")
                                 }
-                                try { socket.close() } catch (_: Exception) {}
+                                try { activeSocket.close() } catch (_: Exception) {}
                                 break
                             }
                         }
