@@ -337,9 +337,13 @@ class MainActivity : ComponentActivity() {
                 logEvent("RECOVERY_OUTPUT requested=${typeName(wantedOut)} accepted=$accepted actualBefore=${actualOut?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
             }
             if (!inputOk || !outputOk) {
-                status.text = "ROUTING • wejście=" + (actualIn?.let { typeName(it) } ?: "NIEZNANE") + " • wyjście=" + (actualOut?.let { typeName(it) } ?: "NIEZNANE") + " • Auto Recovery aktywne"
-            } else {
-                status.text = "ROUTING OK/UNKNOWN • wejście i wyjście bez potwierdzonej rozbieżności"
+                logEvent("AUTO_ROUTE_RECOVERY requestedInput=" + (wantedIn?.let { typeName(it) } ?: "none") + " requestedOutput=" + (wantedOut?.let { typeName(it) } ?: "none"))
+            }
+            val lastReadAge = if (lastReadCompletedAt == 0L) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtime() - lastReadCompletedAt
+            if (running && lastReadAge > 2500L && !recoveryAttemptInProgress) {
+                logEvent("AUDIO_LINK_STALE ageMs=" + lastReadAge + "; restarting selected input")
+                updateLinkStatus(false)
+                stopCapture()
             }
             handler.postDelayed(this, 1000)
         }
@@ -419,17 +423,6 @@ class MainActivity : ComponentActivity() {
             if (running) updatePlaybackRoute()
             saveSettings()
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
-        }
-        button("DIAGNOSTYKA ROZWINIĘTA – URZĄDZENIA + ROUTING") {
-            val report = deviceDiagnostics()
-            val rec = recorder
-            val track = player
-            val extra = "\\n\\nSTAN STRUMIENI\\nAudioRecord: state=${rec?.state}, recording=${rec?.recordingState}, routed=${rec?.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"}\\nAudioTrack: state=${track?.state}, playState=${track?.playState}, routed=${track?.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"}\\nAudioManager: mode=${audioManager.mode}, speakerphone=${audioManager.isSpeakerphoneOn}, SCO=${audioManager.isBluetoothScoOn}\\nRecovery=$recoveryEnabled, captureRunning=$running, samples=$totalSamples"
-            logEvent("DEVICE_DIAGNOSTICS\\n" + report + extra)
-            android.app.AlertDialog.Builder(this).setTitle("Urządzenia audio – diagnostyka").setMessage(report + extra)
-                .setPositiveButton("OK", null)
-                .setNeutralButton("UDOSTĘPNIJ LOG") { _, _ -> exportLog.launch("FX4CR-AudioLab-diagnostics.txt") }
-                .show()
         }
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
@@ -699,7 +692,7 @@ class MainActivity : ComponentActivity() {
             val inName=prefs.getString("inputName", "") ?: ""; val outName=prefs.getString("outputName", "") ?: ""
             val savedFx4cr=inName.contains("FX4CR", ignoreCase=true)
             val fx4crIndex=if(savedFx4cr) inputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BLUETOOTH_SCO && typeName(it).contains("FX4CR", ignoreCase=true)}.takeIf{it>=0} else null
-            val inIndex=fx4crIndex ?: inputs.indexOfFirst{typeName(it)==inName}.takeIf{it>=0} ?: inputs.indexOfFirst{it.id==inId}.takeIf{it>=0}
+            val inIndex=fx4crIndex ?: if (inName.isNotBlank()) inputs.indexOfFirst{typeName(it)==inName}.takeIf{it>=0} else inputs.indexOfFirst{it.id==inId}.takeIf{it>=0}
             val savedOutputIndex=outputs.indexOfFirst{typeName(it)==outName}.takeIf{it>=0} ?: outputs.indexOfFirst{it.id==outId}.takeIf{it>=0}
             val outIndex=if(outName.isBlank() && outId<0) outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}.takeIf{it>=0} ?: savedOutputIndex else savedOutputIndex
             if(savedFx4cr && fx4crIndex==null) logEvent("FX4CR_AUTO_SELECT_WAIT savedName=$inName") else if(fx4crIndex!=null) logEvent("FX4CR_AUTO_SELECT_MATCH device=${typeName(inputs[fx4crIndex])}")
