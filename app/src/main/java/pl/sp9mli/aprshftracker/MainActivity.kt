@@ -138,6 +138,30 @@ class MainActivity : ComponentActivity() {
     @Volatile private var btSilentSamplesRun = 0L
     private var lastRouteSignature = ""
     private var recoveryEnabled = true
+    @Volatile private var autoRecoverWanted = false
+    private var recoveryAttemptInProgress = false
+    private val linkRecoveryTicker = object : Runnable {
+        override fun run() {
+            if (!autoRecoverWanted || isFinishing) return
+            if (!running && !recoveryAttemptInProgress) {
+                recoveryAttemptInProgress = true
+                refreshDevices()
+                val wantedName = prefs.getString("inputName", "") ?: ""
+                val index = if (wantedName.isNotBlank()) inputs.indexOfFirst { typeName(it) == wantedName } else -1
+                if (index >= 0) {
+                    inputSpinner.setSelection(index)
+                    logEvent("AUTO_RECOVERY_DEVICE_FOUND name=$wantedName index=$index")
+                    recoveryAttemptInProgress = false
+                    startCapture()
+                } else {
+                    recoveryAttemptInProgress = false
+                    updateLinkStatus(false)
+                    if (::status.isInitialized) status.text = "NO LINK • oczekiwanie na wybrane wejście audio"
+                }
+            }
+            if (autoRecoverWanted) handler.postDelayed(this, 4000)
+        }
+    }
     private var inputs: List<AudioDeviceInfo> = emptyList()
     private var outputs: List<AudioDeviceInfo> = emptyList()
     private var recorder: AudioRecord? = null
@@ -161,8 +185,11 @@ class MainActivity : ComponentActivity() {
             logEvent("SCO_CONNECT_TIMEOUT session=$session scoOn=${audioManager.isBluetoothScoOn}")
             pendingScoInput = null
             pendingScoOutput = null
-            status.text = "Bluetooth SCO nie zestawiło się w ciągu 8 s. Sprawdź profil audio radia."
-            stopCapture()
+            status.text = "NO LINK • Bluetooth SCO niedostępne; ponawiam próbę połączenia z tym samym urządzeniem."
+            autoRecoverWanted = true
+            updateLinkStatus(false)
+            handler.removeCallbacks(linkRecoveryTicker)
+            handler.postDelayed(linkRecoveryTicker, 1500)
         }
     }
     private val scoStateReceiver = object : BroadcastReceiver() {
@@ -411,7 +438,7 @@ class MainActivity : ComponentActivity() {
             status.text = "Uruchamiam audio z bieżącymi ustawieniami…"
             requestPermission()
         }
-        button("STOP AUDIO") { stopCapture() }
+        button("STOP AUDIO") { autoRecoverWanted = false; handler.removeCallbacks(linkRecoveryTicker); stopCapture() }
         root.addView(label("ZAKRES WIDMA WODOSKADU", 14f))
         val bandLabel = label("${minHz}–${maxHz} Hz", 13f)
         root.addView(bandLabel)
@@ -692,16 +719,24 @@ class MainActivity : ComponentActivity() {
         logEvent("SETTINGS_LOADED maxHz=$maxHz playback=$playback playbackGain=$playbackGain recovery=$recoveryEnabled waterfallGainDb=$waterfallGainDb inputId=${prefs.getInt("inputId", -1)} outputId=${prefs.getInt("outputId", -1)}")
     }
     // Quality percentage is derived from PCM continuity/read timing, never Bluetooth RSSI.
+    private fun updateLinkStatus(connected: Boolean) {
+        if (!::linkStatus.isInitialized) return
+        linkStatus.text = if (connected) "LINK OK" else "NO LINK"
+        linkStatus.setBackgroundColor(if (connected) android.graphics.Color.rgb(35, 145, 75) else android.graphics.Color.rgb(190, 45, 45))
+    }
+
     private fun updateBluetoothQualityUi() {
         if (!::btQualityBar.isInitialized || !::btQualityLabel.isInitialized) return
         if (!btAudioInputActive) {
             btQualityBar.progress = 0
-            btQualityLabel.text = "Bluetooth audio: nieaktywne (brak wejścia SCO/HFP)"
+            btQualityLabel.text = ""
+            updateLinkStatus(running && lastReadCompletedAt > 0L && android.os.SystemClock.elapsedRealtime() - lastReadCompletedAt < 1200L)
             return
         }
         val age = if (btLastGoodReadAt == 0L) Long.MAX_VALUE else android.os.SystemClock.elapsedRealtime() - btLastGoodReadAt
         val score = when { age > 1200 -> 0; age > 600 -> min(btAudioQuality, 20); age > 300 -> min(btAudioQuality, 45); else -> btAudioQuality }
         btQualityBar.progress = score
+        updateLinkStatus(running && age < 1200L)
         val color = when { score >= 75 -> android.graphics.Color.rgb(35, 165, 85); score >= 45 -> android.graphics.Color.rgb(220, 165, 35); else -> android.graphics.Color.rgb(210, 55, 55) }
         if (Build.VERSION.SDK_INT >= 21) btQualityBar.progressTintList = android.content.res.ColorStateList.valueOf(color)
         btQualityLabel.setTextColor(color)
@@ -757,6 +792,8 @@ class MainActivity : ComponentActivity() {
     }
     private fun startCapture() {
         audioStartRequested = true
+        autoRecoverWanted = true
+        handler.removeCallbacks(linkRecoveryTicker)
         handler.removeCallbacks(autoBluetoothScanTicker)
         handler.removeCallbacks(autoBluetoothScanStop)
         stopFullBluetoothScan()
@@ -764,7 +801,22 @@ class MainActivity : ComponentActivity() {
         audioStartRequested = true
         val session = sessionId + 1
         sessionId = session
-        val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run { status.text="Nie znaleziono wejścia audio."; return }
+        val savedInputName = prefs.getString("inputName", "") ?: ""
+        val input=inputs.getOrNull(inputSpinner.selectedItemPosition) ?: run {
+            status.text="NO LINK • wybrane wejście audio jest niedostępne; oczekuję na jego powrót."
+            handler.postDelayed(linkRecoveryTicker, 4000)
+            return
+        }
+        if (savedInputName.isNotBlank() && typeName(input) != savedInputName) {
+            val exact = inputs.indexOfFirst { typeName(it) == savedInputName }
+            if (exact < 0) {
+                status.text="NO LINK • oczekuję na zapisane wejście: $savedInputName"
+                handler.postDelayed(linkRecoveryTicker, 4000)
+                return
+            }
+            inputSpinner.setSelection(exact)
+        }
+        prefs.edit().putString("inputName", typeName(input)).putInt("inputId", input.id).apply()
         val output:AudioDeviceInfo?=outputs.getOrNull(outputSpinner.selectedItemPosition)
         totalSamples=0L; lastReadCompletedAt=0L; readInProgressSince=0L
         logEvent("START session=$session input=" + typeName(input) + " output=" + (output?.let { typeName(it) } ?: "none") + " playback=" + playback)
@@ -1096,6 +1148,11 @@ class MainActivity : ComponentActivity() {
         }
         logEvent("STOP completed stoppedSession=$stoppingSession currentSession=$sessionId")
         if(::status.isInitialized) status.text="Audio zatrzymane."
+        updateLinkStatus(false)
+        if (autoRecoverWanted && !isFinishing) {
+            handler.removeCallbacks(linkRecoveryTicker)
+            handler.postDelayed(linkRecoveryTicker, 2500)
+        }
         if (autoBluetoothScanEnabled && ::status.isInitialized) {
             handler.removeCallbacks(autoBluetoothScanTicker)
             handler.postDelayed(autoBluetoothScanTicker, 3000)
@@ -1120,6 +1177,8 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
     override fun onDestroy(){
+        autoRecoverWanted = false
+        handler.removeCallbacks(linkRecoveryTicker)
         disconnectCat()
         stopFullBluetoothScan()
         stopCapture()
