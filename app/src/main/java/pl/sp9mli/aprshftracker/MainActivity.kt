@@ -1239,7 +1239,13 @@ class MainActivity : ComponentActivity() {
         }
         modeLabel.visibility = View.VISIBLE
         catModeCode = code.trim()
-        if (::waterfall.isInitialized) waterfall.setLsbMode(catModeCode == "1")
+        if (::waterfall.isInitialized) {
+            waterfall.setLsbMode(catModeCode == "1")
+            waterfall.setRadioMode(when (catModeCode) {
+                "1" -> "LSB"; "2" -> "USB"; "3" -> "CW"; "4" -> "FM"; "5" -> "AM"
+                "6" -> "FSK"; "7" -> "CW-R"; "8" -> "DATA"; "9" -> "FSK-R"; else -> "MD$catModeCode"
+            })
+        }
     }
 
     @Suppress("MissingPermission")
@@ -1446,7 +1452,7 @@ class MainActivity : ComponentActivity() {
         thread?.interrupt()
         catFrequencyHz = 0L
         catModeCode = ""
-        if (::waterfall.isInitialized) { waterfall.setRadioFrequency(0L); waterfall.setLsbMode(false) }
+        if (::waterfall.isInitialized) { waterfall.setRadioFrequency(0L); waterfall.setLsbMode(false); waterfall.setRadioMode("USB") }
         if (::frequencyLabel.isInitialized) setCatStatus("OCZEKIWANIE NA CAT")
         if (::modeLabel.isInitialized) { modeLabel.text = ""; modeLabel.visibility = View.GONE }
     }
@@ -1539,6 +1545,7 @@ class MainActivity : ComponentActivity() {
         @Volatile var gainDb=0
         @Volatile private var radioFrequencyHz=0L
         @Volatile private var lsbMode=false
+        @Volatile private var radioMode="USB"
         @Volatile private var linkLost=false
         private val linkLostPaint=android.graphics.Paint().apply { color=android.graphics.Color.RED; strokeWidth=2f; isAntiAlias=false }
         private val rulerBackground=android.graphics.Paint().apply { color=android.graphics.Color.argb(218, 5, 15, 17) }
@@ -1550,6 +1557,7 @@ class MainActivity : ComponentActivity() {
 
         fun setRadioFrequency(hz:Long) { radioFrequencyHz=hz.coerceAtLeast(0L); postInvalidate() }
         fun setLsbMode(lsb:Boolean) { lsbMode=lsb; postInvalidate() }
+        fun setRadioMode(mode:String) { radioMode=mode; postInvalidate() }
 
         fun setLinkLost(lost:Boolean) {
             linkLost=lost
@@ -1760,7 +1768,7 @@ class MainActivity : ComponentActivity() {
             }
             rulerText.textAlign=android.graphics.Paint.Align.RIGHT
             rulerText.textSize=8f*resources.displayMetrics.scaledDensity
-            canvas.drawText(if(lsbMode) "LSB · Hz" else "USB · Hz",usableWidth-4f*density,bandHeight-4f*density,rulerText)
+            canvas.drawText("$radioMode · RF",usableWidth-4f*density,bandHeight-4f*density,rulerText)
             rulerText.textAlign=android.graphics.Paint.Align.CENTER
         }
 
