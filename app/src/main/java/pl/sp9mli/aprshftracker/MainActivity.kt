@@ -1290,7 +1290,6 @@ class MainActivity : ComponentActivity() {
                     val output = socket.outputStream
                     // Timed blocking reads avoid relying on available(), which can remain zero
                     // while Android is still delivering RFCOMM bytes.
-                    socket.soTimeout = 900
                     val rx = StringBuilder()
                     var queryNumber = 0L
                     var lastFrequencyHz = -1L
@@ -1307,7 +1306,7 @@ class MainActivity : ComponentActivity() {
                                 val value = catInput.read()
                                 if (value < 0) throw java.io.IOException("RFCOMM stream closed")
                                 val c = value.toChar()
-                                raw.append(if (c.isISOControl() && c != '\\r' && c != '\\n') '.' else c)
+                                raw.append(if (c.isISOControl() && c.code != 13 && c.code != 10) '.' else c)
                                 rx.append(c)
                                 if (rx.length > 128) rx.delete(0, rx.length - 64)
                                 val match = faPattern.find(rx)
