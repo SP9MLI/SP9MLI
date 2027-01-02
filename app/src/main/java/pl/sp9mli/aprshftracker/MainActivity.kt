@@ -42,12 +42,11 @@ class MainActivity : ComponentActivity() {
     private var btHeadset: BluetoothHeadset? = null
     private var btA2dp: BluetoothA2dp? = null
     private var btLeAudio: BluetoothProfile? = null
-    private var catSocket: BluetoothSocket? = null
+    @Volatile private var catSocket: BluetoothSocket? = null
     @Volatile private var catRunning = false
+    @Volatile private var catSession = 0L
     private var catThread: Thread? = null
-    private lateinit var catDeviceSpinner: Spinner
     private lateinit var frequencyLabel: TextView
-    private var pairedCatDevices: List<BluetoothDevice> = emptyList()
     private val catSppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private val btProfileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
@@ -62,7 +61,7 @@ class MainActivity : ComponentActivity() {
             // after the proxy callback. Refresh again after Android has updated routing.
             handler.post {
                 refreshDevices()
-                refreshCatDevices()
+                
                 val connected = try { proxy.connectedDevices } catch (_: Exception) { emptyList<BluetoothDevice>() }
                 connected.forEach { d -> logEvent("BT_PROFILE_DEVICE_CONNECTED profile=$profile name=${try { d.name } catch (_: Exception) { "unknown" }}") }
             }
@@ -77,7 +76,7 @@ class MainActivity : ComponentActivity() {
             }
             btProfileStates[profile] = "DISCONNECTED"
             logEvent("BT_PROFILE_DISCONNECTED profile=$profile")
-            handler.post { refreshDevices(); refreshCatDevices() }
+            handler.post { refreshDevices();  }
         }
     }
     private val btProfileStates = mutableMapOf<Int, String>()
@@ -103,7 +102,7 @@ class MainActivity : ComponentActivity() {
                 BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
                     logEvent("BT_CLASSIC_DISCOVERY_FINISHED")
                     // Refresh audio endpoints after discovery; keep FX-4 devices at the top.
-                    handler.postDelayed({ refreshDevices(); refreshCatDevices() }, 500)
+                    handler.postDelayed({ refreshDevices();  }, 500)
                 }
             }
         }
@@ -253,7 +252,6 @@ class MainActivity : ComponentActivity() {
     }
     private var autoBluetoothScanEnabled = true
     private var lastAudioDeviceSignature = ""
-    private var lastCatDeviceSignature = ""
     // Poll Android's published audio endpoints while the app is foregrounded and idle.
     // This complements AudioDeviceCallback and the slower Classic/BLE discovery cycle.
     private val autoBluetoothRefreshTicker = object : Runnable {
@@ -261,7 +259,7 @@ class MainActivity : ComponentActivity() {
             if (!autoBluetoothScanEnabled) return
             if (!running && !audioStartRequested && recorder == null && pendingRecorderStart == null && pendingScoInput == null) {
                 refreshDevices()
-                refreshCatDevices()
+                
             }
             handler.postDelayed(this, 5000)
         }
@@ -282,7 +280,7 @@ class MainActivity : ComponentActivity() {
         stopFullBluetoothScan()
         if (!running && !audioStartRequested) {
             refreshDevices()
-            refreshCatDevices()
+            
             logEvent("BT_AUTO_SCAN_REFRESH_COMPLETE")
         }
         if (autoBluetoothScanEnabled) handler.postDelayed(autoBluetoothScanTicker, 60000)
@@ -404,7 +402,6 @@ class MainActivity : ComponentActivity() {
         val accent = android.graphics.Color.rgb(0, 190, 170)
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(18)); setBackgroundColor(darkBg) }
         fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setTextColor(textColor); setPadding(0,dp(6),0,dp(4)) }
-        fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text=s; setTextColor(textColor); setBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.rgb(42,48,56))); setOnClickListener { action() } }) }
         val headerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
         headerRow.addView(label("USTAWIENIA: WCZYTANO I ZASTOSOWANO", 13f).apply {
             setTextColor(android.graphics.Color.rgb(40, 150, 90))
@@ -484,6 +481,14 @@ class MainActivity : ComponentActivity() {
         audioButtons.addView(stopAudioButton, LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(5) })
         root.addView(audioButtons)
 
+        root.addView(label("CZĘSTOTLIWOŚĆ RADIA", 13f))
+        frequencyLabel = label("— MHz", 24f).apply {
+            gravity = android.view.Gravity.CENTER
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(0, dp(3), 0, dp(9))
+        }
+        root.addView(frequencyLabel)
+
         waterfall = WaterfallView(this)
         waterfall.minHz = minHz
         waterfall.maxHz = maxHz
@@ -561,23 +566,10 @@ class MainActivity : ComponentActivity() {
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
         root.addView(status); root.addView(levels)
-        root.addView(label("CZĘSTOTLIWOŚĆ RADIA – CAT / Bluetooth SPP", 14f))
-        frequencyLabel = label("Częstotliwość: brak połączenia", 20f)
-        root.addView(frequencyLabel)
-        catDeviceSpinner = Spinner(this)
-        root.addView(catDeviceSpinner)
-        catDeviceSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) { saveSettings() }
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-        }
-        button("ODŚWIEŻ SPAROWANE RADIA CAT") { refreshCatDevices() }
-        button("POŁĄCZ / ROZŁĄCZ CAT") { if (catRunning) disconnectCat() else connectCat() }
-        root.addView(label("Odczyt częstotliwości przez Bluetooth SPP (CAT Kenwood: FA;). Nie wpływa na tor audio.", 12f))
-        button("WYCZYŚĆ WODOSKAD") { waterfall.clear() }
         setContentView(ScrollView(this).apply { addView(root) })
         audioManager.registerAudioDeviceCallback(deviceCallback, handler)
         refreshDevices()
-        refreshCatDevices()
+        
     }
 
 
@@ -843,7 +835,6 @@ class MainActivity : ComponentActivity() {
             .putBoolean("playback", playback)
             .putInt("gain", playbackGain)
             .putBoolean("recovery", true)
-            .putString("catDeviceAddress", if (::catDeviceSpinner.isInitialized) pairedCatDevices.getOrNull(catDeviceSpinner.selectedItemPosition)?.address ?: "" else "")
             .putInt("waterfallGainDb", waterfallGainDb)
             .putInt("minHz", minHz.coerceIn(0, maxHz.coerceAtLeast(1) - 1))
             .putFloat("waterfallSpeed", waterfallSpeed.coerceIn(0.1f, 1.0f))
@@ -1042,6 +1033,7 @@ class MainActivity : ComponentActivity() {
         handler.removeCallbacks(routeWatch)
         handler.post(routeWatch)
         logEvent("CAPTURE_STARTED session=$session rate=$rate recordingState=${rec.recordingState} route=${rec.routedDevice?.let { typeName(it) } ?: "NULL/UNKNOWN"} mode=${audioManager.mode}")
+        startCatForAudioInput(input, session)
         rec.addOnRoutingChangedListener({ changed ->
             val routed = changed.routedDevice
             logEvent("INPUT_ROUTING_CALLBACK session=$session routed=${routed?.let { typeName(it) } ?: "NULL/UNKNOWN"}")
@@ -1191,87 +1183,140 @@ class MainActivity : ComponentActivity() {
         }.apply { name="FX4CR-Playback"; start() }
     }
     @Suppress("MissingPermission")
-    private fun refreshCatDevices() {
-        if (Build.VERSION.SDK_INT >= 31 && ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            frequencyLabel.text = "Wymagane uprawnienie Bluetooth – zaakceptuj dostęp do urządzeń."
-            return
+    @Suppress("MissingPermission")
+    private fun findCatDeviceForInput(input: AudioDeviceInfo): BluetoothDevice? {
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
+            logEvent("CAT_DEVICE_LOOKUP_DENIED missing=BLUETOOTH_CONNECT")
+            return null
         }
-        val devices = try { btAdapter?.bondedDevices?.toList()?.sortedWith(compareBy<BluetoothDevice> { !(it.name ?: "").contains("FX-4", ignoreCase=true) }.thenBy { it.name ?: it.address }) ?: emptyList() } catch (_: Exception) { emptyList() }
-        val signature=devices.joinToString(";") { "${it.address}:${it.name}" }
-        if (signature == lastCatDeviceSignature) return
-        lastCatDeviceSignature=signature
-        pairedCatDevices = devices
-        val names = devices.map { (it.name ?: "Urządzenie") + " • " + it.address }
-        catDeviceSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names.ifEmpty { listOf("Brak sparowanych urządzeń") })
-        val saved = prefs.getString("catDeviceAddress", null)
-        val selected = devices.indexOfFirst { it.address == saved }
-        if (selected >= 0) catDeviceSpinner.setSelection(selected)
-        logEvent("CAT_PAIRED_DEVICES count=" + devices.size)
+        val bonded = try { btAdapter?.bondedDevices?.toList() ?: emptyList() }
+            catch (e: Exception) { logEvent("CAT_BONDED_DEVICES_ERROR " + e.message); emptyList() }
+        if (bonded.isEmpty()) return null
+        val audioAddress = if (Build.VERSION.SDK_INT >= 28) input.address.trim() else ""
+        if (audioAddress.isNotBlank()) {
+            bonded.firstOrNull { it.address.equals(audioAddress, ignoreCase = true) }?.let {
+                logEvent("CAT_DEVICE_MATCH method=address name=${it.name} address=${it.address}")
+                return it
+            }
+        }
+        val product = input.productName.toString().trim()
+        val exact = bonded.firstOrNull { (try { it.name } catch (_: Exception) { null })?.trim()?.equals(product, ignoreCase = true) == true }
+        if (exact != null) {
+            logEvent("CAT_DEVICE_MATCH method=exact_name name=${exact.name} address=${exact.address} audioName=$product")
+            return exact
+        }
+        if (product.length >= 5) {
+            val normalized = product.filter { it.isLetterOrDigit() }
+            val partial = bonded.firstOrNull { device ->
+                val candidate = (try { device.name } catch (_: Exception) { null })?.filter { it.isLetterOrDigit() } ?: ""
+                candidate.length >= 5 && normalized.isNotBlank() &&
+                    (candidate.contains(normalized, ignoreCase = true) || normalized.contains(candidate, ignoreCase = true))
+            }
+            if (partial != null) {
+                logEvent("CAT_DEVICE_MATCH method=normalized_name name=${partial.name} address=${partial.address} audioName=$product")
+                return partial
+            }
+        }
+        logEvent("CAT_DEVICE_NOT_FOUND audioName=$product audioAddress=$audioAddress bondedCount=${bonded.size}")
+        return null
     }
 
-    @Suppress("MissingPermission")
-    private fun connectCat() {
-        if (Build.VERSION.SDK_INT >= 31 && ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            frequencyLabel.text = "Brak uprawnienia BLUETOOTH_CONNECT. Najpierw zaakceptuj dostęp Bluetooth."
+    private fun startCatForAudioInput(audioInput: AudioDeviceInfo, session: Long) {
+        disconnectCat()
+        if (audioInput.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO &&
+            audioInput.type != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
+            audioInput.type != AudioDeviceInfo.TYPE_BLE_HEADSET) {
+            frequencyLabel.text = "CAT niedostępny dla wybranego wejścia"
+            logEvent("CAT_AUTO_SKIP nonBluetoothInput=${typeName(audioInput)}")
             return
         }
-        val device = pairedCatDevices.getOrNull(catDeviceSpinner.selectedItemPosition)
-        if (device == null) { frequencyLabel.text = "Nie wybrano sparowanego radia CAT."; return }
-        disconnectCat()
-        prefs.edit().putString("catDeviceAddress", device.address).apply()
-        frequencyLabel.text = "Łączenie CAT z " + (device.name ?: device.address) + "…"
+        val device = try { findCatDeviceForInput(audioInput) } catch (e: Exception) {
+            logEvent("CAT_AUTO_LOOKUP_ERROR ${e.javaClass.simpleName}: ${e.message}")
+            null
+        }
+        if (device == null) {
+            frequencyLabel.text = "CAT: nie znaleziono sparowanego urządzenia"
+            return
+        }
+        catSession = session
         catRunning = true
+        frequencyLabel.text = "Łączenie CAT…"
+        logEvent("CAT_AUTO_START session=$session device=${device.name} address=${device.address}")
         catThread = Thread {
-            var socket: BluetoothSocket? = null
-            try {
-                socket = device.createRfcommSocketToServiceRecord(catSppUuid)
-                socket.connect()
-                catSocket = socket
-                logEvent("CAT_CONNECTED name=" + device.name + " address=" + device.address)
-                runOnUiThread { frequencyLabel.text = "CAT połączony – oczekiwanie na częstotliwość…" }
-                val input = socket.inputStream
-                val output = socket.outputStream
-                while (catRunning && !Thread.currentThread().isInterrupted) {
-                    output.write("FA;".toByteArray(Charsets.US_ASCII)); output.flush()
-                    val response = StringBuilder()
-                    val deadline = android.os.SystemClock.elapsedRealtime() + 1200
-                    while (catRunning && android.os.SystemClock.elapsedRealtime() < deadline) {
-                        if (input.available() > 0) {
-                            val ch = input.read()
-                            if (ch < 0 || ch == 59) break
-                            val c = ch.toChar()
-                            if (c.isDigit() || c == 'F' || c == 'A') response.append(c)
-                        } else Thread.sleep(15)
+            while (catRunning && catSession == session && session == sessionId && running &&
+                !Thread.currentThread().isInterrupted) {
+                var socket: BluetoothSocket? = null
+                try {
+                    socket = device.createRfcommSocketToServiceRecord(catSppUuid)
+                    catSocket = socket
+                    socket.connect()
+                    if (!catRunning || catSession != session || session != sessionId || !running) break
+                    logEvent("CAT_CONNECTED session=$session name=${device.name} address=${device.address}")
+                    runOnUiThread {
+                        if (catRunning && catSession == session) frequencyLabel.text = "CAT połączony • oczekiwanie…"
                     }
-                    val raw = response.toString()
-                    val digits = raw.removePrefix("FA").filter { it.isDigit() }
-                    if (digits.length >= 9) {
-                        val hz = digits.toLongOrNull()
-                        if (hz != null) {
-                            runOnUiThread { frequencyLabel.text = "%.6f MHz".format(Locale.US, hz / 1_000_000.0) }
-                            logEvent("CAT_FREQUENCY raw=" + raw + " hz=" + hz)
+                    val catInput = socket.inputStream
+                    val output = socket.outputStream
+                    while (catRunning && catSession == session && session == sessionId && running &&
+                        !Thread.currentThread().isInterrupted) {
+                        output.write("FA;".toByteArray(Charsets.US_ASCII))
+                        output.flush()
+                        val response = StringBuilder()
+                        val deadline = android.os.SystemClock.elapsedRealtime() + 1200
+                        while (catRunning && android.os.SystemClock.elapsedRealtime() < deadline) {
+                            if (catInput.available() > 0) {
+                                val ch = catInput.read()
+                                if (ch < 0 || ch == 59) break
+                                val c = ch.toChar()
+                                if (c.isDigit() || c == 'F' || c == 'A') response.append(c)
+                            } else Thread.sleep(15)
                         }
-                    } else if (raw.isNotEmpty()) logEvent("CAT_UNPARSED response=" + raw)
-                    Thread.sleep(850)
+                        val raw = response.toString()
+                        val digits = raw.removePrefix("FA").filter { it.isDigit() }
+                        if (digits.length >= 9) {
+                            val hz = digits.toLongOrNull()
+                            if (hz != null) {
+                                val mhz = "%.6f MHz".format(Locale.US, hz / 1_000_000.0)
+                                runOnUiThread {
+                                    if (catRunning && catSession == session && session == sessionId) frequencyLabel.text = mhz
+                                }
+                                logEvent("CAT_FREQUENCY session=$session raw=$raw hz=$hz")
+                            }
+                        } else if (raw.isNotEmpty()) logEvent("CAT_UNPARSED session=$session response=$raw")
+                        Thread.sleep(250)
+                    }
+                } catch (e: Exception) {
+                    if (catRunning && catSession == session && session == sessionId && running) {
+                        logEvent("CAT_ERROR session=$session ${e.javaClass.simpleName}: ${e.message}")
+                        runOnUiThread {
+                            if (catRunning && catSession == session) frequencyLabel.text = "CAT: ponawiam połączenie…"
+                        }
+                    }
+                } finally {
+                    try { socket?.close() } catch (_: Exception) {}
+                    if (catSocket === socket) catSocket = null
                 }
-            } catch (e: Exception) {
-                logEvent("CAT_ERROR " + e.javaClass.simpleName + ": " + e.message)
-                runOnUiThread { frequencyLabel.text = "CAT: " + (e.message ?: "błąd połączenia") }
-            } finally {
-                try { socket?.close() } catch (_: Exception) {}
-                catSocket = null; catRunning = false
-                runOnUiThread { if (frequencyLabel.text.startsWith("CAT połączony") || frequencyLabel.text.startsWith("Łączenie")) frequencyLabel.text = "CAT rozłączony" }
-                logEvent("CAT_DISCONNECTED")
+                if (catRunning && catSession == session && session == sessionId && running) {
+                    try { Thread.sleep(2500) } catch (_: InterruptedException) { break }
+                }
             }
+            logEvent("CAT_WORKER_EXIT session=$session")
         }.apply { name = "FX4CR-CAT"; start() }
     }
 
     private fun disconnectCat() {
         catRunning = false
-        try { catSocket?.close() } catch (_: Exception) {}
-        catSocket = null; catThread?.interrupt(); catThread = null
-        if (::frequencyLabel.isInitialized) frequencyLabel.text = "CAT rozłączony"
+        catSession = 0L
+        val socket = catSocket
+        catSocket = null
+        try { socket?.close() } catch (_: Exception) {}
+        val thread = catThread
+        catThread = null
+        thread?.interrupt()
+        if (::frequencyLabel.isInitialized) frequencyLabel.text = "— MHz"
     }
+
     private fun stopCapture() {
         val stoppingSession=sessionId
         sessionId++
@@ -1286,6 +1331,7 @@ class MainActivity : ComponentActivity() {
         scoRequestedSession = 0L
         running=false
         audioStartRequested = false
+        disconnectCat()
         btAudioInputActive = false
         handler.removeCallbacks(btQualityTicker)
         updateBluetoothQualityUi()
