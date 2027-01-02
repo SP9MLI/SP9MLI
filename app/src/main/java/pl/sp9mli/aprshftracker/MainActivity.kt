@@ -399,9 +399,12 @@ class MainActivity : ComponentActivity() {
         scoReceiverRegistered = true
         logEvent("SCO_RECEIVER_REGISTERED")
         loadSettings()
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(22, 18, 22, 24) }
-        fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setPadding(0,8,0,6) }
-        fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text=s; setOnClickListener { action() } }) }
+        val darkBg = android.graphics.Color.rgb(8, 10, 13)
+        val textColor = android.graphics.Color.rgb(235, 239, 244)
+        val accent = android.graphics.Color.rgb(0, 190, 170)
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(18)); setBackgroundColor(darkBg) }
+        fun label(s: String, size: Float = 15f) = TextView(this).apply { text=s; textSize=size; setTextColor(textColor); setPadding(0,dp(6),0,dp(4)) }
+        fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text=s; setTextColor(textColor); setBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.rgb(42,48,56))); setOnClickListener { action() } }) }
         val headerRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
         headerRow.addView(label("USTAWIENIA: WCZYTANO I ZASTOSOWANO", 13f).apply {
             setTextColor(android.graphics.Color.rgb(40, 150, 90))
@@ -444,7 +447,7 @@ class MainActivity : ComponentActivity() {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
         recoveryEnabled = true
-        monitor = CheckBox(this).apply { text = "ODSŁUCH NA GŁOŚNIKU"; isChecked = prefs.getBoolean("playback", false) }
+        monitor = CheckBox(this).apply { text = "ODSŁUCH NA GŁOŚNIKU"; setTextColor(textColor); buttonTintList = android.content.res.ColorStateList.valueOf(accent); isChecked = prefs.getBoolean("playback", false) }
         playback = monitor.isChecked
         root.addView(monitor)
         monitor.setOnCheckedChangeListener { _, checked ->
@@ -454,7 +457,33 @@ class MainActivity : ComponentActivity() {
             status.text = if (checked) "Odsłuch włączony – testujemy niezależny tor wyjściowy." else "Odsłuch wyłączony – sam wodospad."
         }
 
-        // Waterfall is kept directly below the speaker-playback selector.
+        // Compact START/STOP row sits between speaker monitoring and the waterfall.
+        val audioButtons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
+        val startAudioButton = Button(this).apply {
+            text = "START AUDIO"; setTextColor(textColor)
+            setBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.rgb(0, 112, 96)))
+            setOnClickListener {
+                autoRecoverWanted = true
+                selectedInputName = inputs.getOrNull(inputSpinner.selectedItemPosition)?.let { typeName(it) } ?: ""
+                selectedOutputName = outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { typeName(it) } ?: ""
+                status.text = "Uruchamiam audio z zapamiętanymi urządzeniami…"
+                requestPermission()
+            }
+        }
+        val stopAudioButton = Button(this).apply {
+            text = "STOP AUDIO"; setTextColor(textColor)
+            setBackgroundTintList(android.content.res.ColorStateList.valueOf(android.graphics.Color.rgb(145, 42, 48)))
+            setOnClickListener {
+                autoRecoverWanted = false
+                handler.removeCallbacks(linkRecoveryTicker)
+                handler.removeCallbacks(scoDisconnectRecovery)
+                stopCapture()
+            }
+        }
+        audioButtons.addView(startAudioButton, LinearLayout.LayoutParams(0, dp(52), 1f).apply { rightMargin = dp(5) })
+        audioButtons.addView(stopAudioButton, LinearLayout.LayoutParams(0, dp(52), 1f).apply { leftMargin = dp(5) })
+        root.addView(audioButtons)
+
         waterfall = WaterfallView(this)
         waterfall.minHz = minHz
         waterfall.maxHz = maxHz
@@ -462,16 +491,17 @@ class MainActivity : ComponentActivity() {
         waterfall.gainDb = waterfallGainDb
         root.addView(waterfall, LinearLayout.LayoutParams(-1, dp(300)))
 
-        root.addView(label("WZMOCNIENIE WODOSKADU", 14f))
         val waterfallGainLabel = label("Wzmocnienie: +${waterfallGainDb} dB", 12f)
         root.addView(waterfallGainLabel)
         val waterfallGainSlider = SeekBar(this).apply {
             max = 40
             progress = waterfallGainDb.coerceIn(0, 40)
             minHeight = dp(18)
-            thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(android.graphics.Color.rgb(0, 150, 136)); setSize(dp(34), dp(34)) }
+            thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(accent); setSize(dp(34), dp(34)) }
             thumbOffset = dp(17)
             setPadding(dp(17), dp(14), dp(17), dp(14))
+            progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.rgb(65,72,80))
         }
         waterfallGainSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -486,16 +516,17 @@ class MainActivity : ComponentActivity() {
         })
         root.addView(waterfallGainSlider, LinearLayout.LayoutParams(-1, dp(58)).apply { leftMargin = dp(8); rightMargin = dp(8) })
 
-        root.addView(label("PRĘDKOŚĆ WODOSKADU", 14f))
         val speedLabel = label("Prędkość: %.2f×".format(Locale.US, waterfallSpeed), 12f)
         root.addView(speedLabel)
         val speedSlider = SeekBar(this).apply {
             max = 90
             progress = ((waterfallSpeed - 0.1f) * 100f).roundToInt().coerceIn(0, 90)
             minHeight = dp(18)
-            thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(android.graphics.Color.rgb(0, 150, 136)); setSize(dp(34), dp(34)) }
+            thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(accent); setSize(dp(34), dp(34)) }
             thumbOffset = dp(17)
             setPadding(dp(17), dp(14), dp(17), dp(14))
+            progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.rgb(65,72,80))
         }
         speedSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -509,34 +540,27 @@ class MainActivity : ComponentActivity() {
         })
         root.addView(speedSlider, LinearLayout.LayoutParams(-1, dp(58)).apply { leftMargin = dp(8); rightMargin = dp(8) })
 
-        root.addView(label("ZAKRES WIDMA WODOSKADU", 14f))
-        val bandLabel = label("${minHz}–${maxHz} Hz", 13f)
+        val bandLabel = label("", 14f)
+        fun updateBandLabel(low: Int, high: Int) {
+            val value = android.text.SpannableString("Zakres widma wodospadu: ${low}–${high} Hz")
+            val start = value.indexOf(": ") + 2
+            value.setSpan(android.text.style.RelativeSizeSpan(0.86f), start, value.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            bandLabel.text = value
+        }
+        updateBandLabel(minHz, maxHz)
         root.addView(bandLabel)
         val bandRange = BandRangeView(this, minHz, maxHz) { low, high ->
             minHz = low; maxHz = high
             waterfall.minHz = low; waterfall.maxHz = high
-            bandLabel.text = "${low}–${high} Hz"
+            updateBandLabel(low, high)
             waterfall.invalidate()
             saveSettings()
         }
-        root.addView(bandRange, LinearLayout.LayoutParams(-1, dp(76)).apply { leftMargin = dp(8); rightMargin = dp(8) })
+        root.addView(bandRange, LinearLayout.LayoutParams(-1, dp(58)).apply { leftMargin = dp(8); rightMargin = dp(8) })
 
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
         root.addView(status); root.addView(levels)
-        button("START AUDIO") {
-            autoRecoverWanted = true
-            selectedInputName = inputs.getOrNull(inputSpinner.selectedItemPosition)?.let { typeName(it) } ?: ""
-            selectedOutputName = outputs.getOrNull(outputSpinner.selectedItemPosition)?.let { typeName(it) } ?: ""
-            status.text = "Uruchamiam audio z zapamiętanymi urządzeniami…"
-            requestPermission()
-        }
-        button("STOP AUDIO") {
-            autoRecoverWanted = false
-            handler.removeCallbacks(linkRecoveryTicker)
-            handler.removeCallbacks(scoDisconnectRecovery)
-            stopCapture()
-        }
         root.addView(label("CZĘSTOTLIWOŚĆ RADIA – CAT / Bluetooth SPP", 14f))
         frequencyLabel = label("Częstotliwość: brak połączenia", 20f)
         root.addView(frequencyLabel)
@@ -1522,9 +1546,9 @@ class MainActivity : ComponentActivity() {
     }
     private class BandRangeView(context: Context, initialLow: Int, initialHigh: Int, private val changed: (Int, Int) -> Unit) : View(context) {
         private val density = resources.displayMetrics.density
-        private val trackPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.LTGRAY; strokeWidth = 6f * density; strokeCap = android.graphics.Paint.Cap.ROUND }
-        private val activePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 150, 136); strokeWidth = 7f * density; strokeCap = android.graphics.Paint.Cap.ROUND }
-        private val handlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 150, 136) }
+        private val trackPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(65,72,80); strokeWidth = 6f * density; strokeCap = android.graphics.Paint.Cap.ROUND }
+        private val activePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 190, 170); strokeWidth = 6f * density; strokeCap = android.graphics.Paint.Cap.ROUND }
+        private val handlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 190, 170) }
         private var low = initialLow.coerceIn(0, 4998)
         private var high = initialHigh.coerceIn(low + 1, 5000)
         private var activeHandle = 0
