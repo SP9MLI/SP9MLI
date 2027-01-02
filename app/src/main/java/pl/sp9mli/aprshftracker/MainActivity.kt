@@ -199,10 +199,12 @@ class MainActivity : ComponentActivity() {
                 AudioManager.SCO_AUDIO_STATE_DISCONNECTED -> {
                     if (pendingScoInput != null) status.text = "Bluetooth SCO rozłączone – oczekiwanie na ponowne zestawienie…"
                     if (running && btAudioInputActive && autoRecoverWanted) {
+                        logEvent("SCO_LINK_LOST_HARD_STOP session=${sessionId}")
                         updateLinkStatus(false)
-                        status.text = "NO LINK • utracono Bluetooth SCO/HFP; sprawdzam ponowne połączenie."
+                        waterfall.setLinkLost(true)
+                        status.text = "NO LINK • Bluetooth rozłączony; audio zatrzymane, oczekuję na to samo urządzenie."
                         handler.removeCallbacks(scoDisconnectRecovery)
-                        handler.postDelayed(scoDisconnectRecovery, 1800)
+                        stopCapture()
                     }
                 }
                 AudioManager.SCO_AUDIO_STATE_CONNECTING -> {
@@ -224,17 +226,14 @@ class MainActivity : ComponentActivity() {
     @Volatile private var autoRecoverWanted = false
     @Volatile private var captureStartedAt = 0L
     @Volatile private var lastPositiveReadAt = 0L
+    @Volatile private var selectedInputName = ""
     private val linkRecoveryTicker = object : Runnable {
         override fun run() {
             if (!autoRecoverWanted || isFinishing) return
             if (!running && !audioStartRequested && ::inputSpinner.isInitialized) {
                 refreshDevices()
-                val savedName = prefs.getString("inputName", "") ?: ""
-                val wantedIndex = if (savedName.isNotBlank()) {
-                    inputs.indexOfFirst { matchesSavedInput(it, savedName) }
-                } else {
-                    inputSpinner.selectedItemPosition.takeIf { it in inputs.indices } ?: -1
-                }
+                val savedName = selectedInputName.ifBlank { prefs.getString("inputName", "") ?: "" }
+                val wantedIndex = if (savedName.isNotBlank()) inputs.indexOfFirst { matchesSavedInput(it, savedName) } else -1
                 if (wantedIndex >= 0) {
                     inputSpinner.setSelection(wantedIndex)
                     logEvent("AUTO_RECOVERY_DEVICE_FOUND name=" + typeName(inputs[wantedIndex]))
@@ -335,18 +334,29 @@ class MainActivity : ComponentActivity() {
             val track = player
             val actualIn = if (Build.VERSION.SDK_INT >= 24) rec?.routedDevice else null
             val actualOut = track?.routedDevice
-            val wantedIn = inputs.getOrNull(inputSpinner.selectedItemPosition)
+            val lockedName = selectedInputName.ifBlank { prefs.getString("inputName", "") ?: "" }
+            val wantedIn = if (lockedName.isNotBlank()) inputs.firstOrNull { matchesSavedInput(it, lockedName) }
+                else inputs.getOrNull(inputSpinner.selectedItemPosition)
             val wantedOut = outputs.getOrNull(outputSpinner.selectedItemPosition)
-
-            // Restore the earlier input-route behavior: retry the selected input
-            // whenever Android reports a different actual input device.
-            // A null routedDevice remains "unknown", not a confirmed mismatch.
-            val inputOk = actualIn == null || wantedIn == null || actualIn.id == wantedIn.id
+            val isLockedBluetoothInput = lockedName.contains("Bluetooth SCO", ignoreCase = true)
+            // A Bluetooth capture is valid only while Android reports the same selected endpoint.
+            // NULL/unknown is fail-closed for SCO to prevent the built-in microphone fallback.
+            val inputOk = if (isLockedBluetoothInput) {
+                wantedIn != null && actualIn != null && matchesSavedInput(actualIn, lockedName)
+            } else actualIn == null || wantedIn == null || actualIn.id == wantedIn.id
             val outputOk = !playback || (actualOut == null || wantedOut == null || actualOut.id == wantedOut.id)
             val signature = "IN:req=${wantedIn?.id},actual=${actualIn?.id};OUT:req=${wantedOut?.id},actual=${actualOut?.id};playback=$playback;recovery=AUTO"
             if (signature != lastRouteSignature) {
                 lastRouteSignature = signature
                 logEvent("ROUTE_STATE session=$sessionId inputRequested=${wantedIn?.let { typeName(it) } ?: "none"} inputActual=${actualIn?.let { typeName(it) } ?: "NULL/UNKNOWN"} inputStatus=${if (inputOk) "MATCH/UNKNOWN" else "MISMATCH"} outputRequested=${wantedOut?.let { typeName(it) } ?: "none"} outputActual=${actualOut?.let { typeName(it) } ?: "NULL/UNKNOWN"} outputStatus=${if (!playback) "DISABLED" else if (outputOk) "MATCH/UNKNOWN" else "MISMATCH"}")
+            }
+            if (!inputOk && isLockedBluetoothInput) {
+                logEvent("LOCKED_BT_ROUTE_LOST requested=$lockedName actual=${actualIn?.let { typeName(it) } ?: "NULL/UNKNOWN"} endpointPresent=${wantedIn != null}")
+                updateLinkStatus(false)
+                waterfall.setLinkLost(true)
+                status.text = "NO LINK • Android utracił wybrane wejście Bluetooth; mikrofon telefonu zablokowany."
+                stopCapture()
+                return
             }
             if (!inputOk && wantedIn != null) {
                 val accepted = rec?.setPreferredDevice(wantedIn)
@@ -740,8 +750,13 @@ class MainActivity : ComponentActivity() {
                 else inputs.indexOfFirst { it.id == inId }.takeIf { it >= 0 }
             val savedOutputIndex=outputs.indexOfFirst{typeName(it)==outName}.takeIf{it>=0} ?: outputs.indexOfFirst{it.id==outId}.takeIf{it>=0}
             val outIndex=if(outName.isBlank() && outId<0) outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}.takeIf{it>=0} ?: savedOutputIndex else savedOutputIndex
-            if (inName.isNotBlank() && inIndex == null) logEvent("SAVED_INPUT_WAIT exactDevice=$inName")
-            inIndex?.let{inputSpinner.setSelection(it)}
+            if (inName.isNotBlank() && inIndex == null) {
+                logEvent("SAVED_INPUT_WAIT exactDevice=$inName; default microphone must not be used")
+                inputSpinner.isEnabled = false
+            } else {
+                inputSpinner.isEnabled = true
+                inIndex?.let{inputSpinner.setSelection(it)}
+            }
             outIndex?.let{outputSpinner.setSelection(it)} ?: outputs.indexOfFirst{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}.takeIf{it>=0}?.let{outputSpinner.setSelection(it)}
             status.text="Wykryto ${inputs.size} wejść i ${outputs.size} wyjść audio."
             handler.post { restoringDeviceSelection = false }
@@ -855,7 +870,9 @@ class MainActivity : ComponentActivity() {
         if (selectedIndex >= 0) inputSpinner.setSelection(selectedIndex)
         // Persist the selected endpoint at the moment Start is pressed, even when the spinner
         // was already on its default item and Android did not emit a selection callback.
-        prefs.edit().putString("inputName", typeName(input)).putInt("inputId", input.id).apply()
+        selectedInputName = typeName(input)
+        prefs.edit().putString("inputName", selectedInputName).putInt("inputId", input.id).apply()
+        waterfall.setLinkLost(false)
         val output:AudioDeviceInfo?=outputs.getOrNull(outputSpinner.selectedItemPosition)
         totalSamples=0L; lastReadCompletedAt=0L; readInProgressSince=0L
         lastPositiveReadAt=0L; captureStartedAt=0L
@@ -935,6 +952,7 @@ class MainActivity : ComponentActivity() {
             if(rec.recordingState!=AudioRecord.RECORDSTATE_RECORDING) error("AudioRecord nie rozpoczął nagrywania")
             if(session != sessionId) { try { rec.stop() } catch(_:Exception) {}; rec.release(); return }
             running=true
+            waterfall.setLinkLost(false)
             captureStartedAt = android.os.SystemClock.elapsedRealtime()
             lastPositiveReadAt = 0L
             // Preserve the known-working Bluetooth capture and waterfall path.
@@ -1192,12 +1210,13 @@ class MainActivity : ComponentActivity() {
         }
         logEvent("STOP completed stoppedSession=$stoppingSession currentSession=$sessionId")
         updateLinkStatus(false)
+        if (::waterfall.isInitialized) waterfall.setLinkLost(autoRecoverWanted && selectedInputName.contains("Bluetooth SCO", ignoreCase = true))
         if(::status.isInitialized) status.text = if (autoRecoverWanted) "NO LINK • oczekuję na ponowne połączenie z wybranym urządzeniem." else "Audio zatrzymane."
         if (autoRecoverWanted && !isFinishing) {
             handler.removeCallbacks(linkRecoveryTicker)
             handler.postDelayed(linkRecoveryTicker, 2500)
         }
-        if (autoBluetoothScanEnabled && ::status.isInitialized) {
+        if (autoBluetoothScanEnabled && !autoRecoverWanted && ::status.isInitialized) {
             handler.removeCallbacks(autoBluetoothScanTicker)
             handler.postDelayed(autoBluetoothScanTicker, 3000)
         }
@@ -1247,6 +1266,13 @@ class MainActivity : ComponentActivity() {
         @Volatile var maxHz=4000
             set(value) { field=value.coerceAtLeast(minHz+1); resetAnalysis() }
         @Volatile var gainDb=0
+        @Volatile private var linkLost=false
+        private val linkLostPaint=android.graphics.Paint().apply { color=android.graphics.Color.RED; strokeWidth=2f; isAntiAlias=false }
+
+        fun setLinkLost(lost:Boolean) {
+            linkLost=lost
+            postInvalidate()
+        }
 
         private var activeSize=0
         private var activeHop=0
@@ -1410,6 +1436,7 @@ class MainActivity : ComponentActivity() {
             canvas.drawText("${minHz} Hz",8f,height-8f,paint)
             canvas.drawText("${(minHz+maxHz)/2} Hz",width/2f-25,height-8f,paint)
             canvas.drawText("${maxHz} Hz",width-65f,height-8f,paint)
+            if (linkLost) canvas.drawRect(0f, height.toFloat()-2f, width.toFloat(), height.toFloat(), linkLostPaint)
         }
 
         private fun heat(v:Float):Int {
