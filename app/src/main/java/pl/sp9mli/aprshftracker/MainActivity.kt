@@ -1727,7 +1727,7 @@ class MainActivity : ComponentActivity() {
             val candidates=intArrayOf(100,200,500,1000,2000,5000)
             val textSize=10f*resources.displayMetrics.scaledDensity
             rulerText.textSize=textSize
-            val minLabelGap=max(52f*density, rulerText.measureText("−0000")+18f*density)
+            val minLabelGap=max(42f*density, rulerText.measureText("−0000")+12f*density)
             val step=candidates.firstOrNull { usableWidth*it/span >= minLabelGap } ?: candidates.last()
             canvas.drawRect(0f,0f,usableWidth,bandHeight,rulerBackground)
             val axisY=bandHeight-1.5f*density
