@@ -1727,7 +1727,7 @@ class MainActivity : ComponentActivity() {
             val candidates=intArrayOf(100,200,500,1000,2000,5000)
             val textSize=10f*resources.displayMetrics.scaledDensity
             rulerText.textSize=textSize
-            val minLabelGap=max(42f*density, rulerText.measureText("−0000")+12f*density)
+            val minLabelGap=max(58f*density, rulerText.measureText("00.00000")+12f*density)
             val step=candidates.firstOrNull { usableWidth*it/span >= minLabelGap } ?: candidates.last()
             canvas.drawRect(0f,0f,usableWidth,bandHeight,rulerBackground)
             val axisY=bandHeight-1.5f*density
@@ -1741,12 +1741,14 @@ class MainActivity : ComponentActivity() {
                 val tickPaint=if(isZero) rulerMajorTick else rulerTick
                 val tickTop=if(isZero) 5f*density else 11f*density
                 canvas.drawLine(x,tickTop,x,bandHeight+7f*density,tickPaint)
-                val signedOffset=if(lsbMode) -hz else hz
-                val label=when {
-                    signedOffset==0 -> "0"
-                    abs(signedOffset)>=1000 -> (if(signedOffset>0) "+" else "−") + String.format(Locale.US,"%.1fk",abs(signedOffset)/1000.0)
-                    else -> (if(signedOffset>0) "+" else "−") + abs(signedOffset).toString()
-                }
+                // Display the absolute RF frequency at this audio-bin position.
+                // USB adds the audio offset; LSB subtracts it. The waterfall itself
+                // is never mirrored, so the labels naturally descend to the right in LSB.
+                val rfHz=if(lsbMode) baseHz-hz.toLong() else baseHz+hz.toLong()
+                val label=if(rfHz>0L) {
+                    val units10=(rfHz+5L)/10L
+                    String.format(Locale.US,"%d.%05d",units10/100_000L,units10%100_000L)
+                } else "—"
                 val labelWidth=rulerText.measureText(label)
                 val left=(x-labelWidth/2f).coerceAtLeast(3f*density)
                 val right=(left+labelWidth).coerceAtMost(usableWidth-3f*density)
