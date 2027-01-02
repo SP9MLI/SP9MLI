@@ -482,11 +482,11 @@ class MainActivity : ComponentActivity() {
         root.addView(audioButtons)
 
         root.addView(label("CZĘSTOTLIWOŚĆ RADIA", 13f))
-        frequencyLabel = label("—.-----", 32f).apply {
+        frequencyLabel = label("OCZEKIWANIE NA CAT", 11f).apply {
             gravity = android.view.Gravity.CENTER
-            setTextColor(android.graphics.Color.rgb(50, 220, 135))
-            setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD))
-            letterSpacing = 0.06f
+            setTextColor(android.graphics.Color.WHITE)
+            setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL))
+            letterSpacing = 0f
             setPadding(0, dp(5), 0, dp(11))
         }
         root.addView(frequencyLabel)
@@ -1195,6 +1195,24 @@ class MainActivity : ComponentActivity() {
             logEvent("PLAYBACK_THREAD_EXIT")
         }.apply { name="FX4CR-Playback"; start() }
     }
+    private fun setCatStatus(message: String) {
+        if (!::frequencyLabel.isInitialized) return
+        frequencyLabel.text = message
+        frequencyLabel.textSize = 11f
+        frequencyLabel.setTextColor(android.graphics.Color.WHITE)
+        frequencyLabel.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL))
+        frequencyLabel.letterSpacing = 0f
+    }
+
+    private fun setCatFrequency(hz: Long) {
+        if (!::frequencyLabel.isInitialized) return
+        frequencyLabel.text = "%.5f".format(Locale.US, hz / 1_000_000.0)
+        frequencyLabel.textSize = 32f
+        frequencyLabel.setTextColor(android.graphics.Color.rgb(50, 220, 135))
+        frequencyLabel.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD))
+        frequencyLabel.letterSpacing = 0.06f
+    }
+
     @Suppress("MissingPermission")
     private fun findCatDeviceForInput(input: AudioDeviceInfo): BluetoothDevice? {
         if (Build.VERSION.SDK_INT >= 31 &&
@@ -1239,7 +1257,7 @@ class MainActivity : ComponentActivity() {
         if (audioInput.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO &&
             audioInput.type != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
             audioInput.type != AudioDeviceInfo.TYPE_BLE_HEADSET) {
-            frequencyLabel.text = "CAT niedostępny dla wybranego wejścia"
+            setCatStatus("CAT niedostępny dla wybranego wejścia")
             logEvent("CAT_AUTO_SKIP nonBluetoothInput=${typeName(audioInput)}")
             return
         }
@@ -1248,12 +1266,12 @@ class MainActivity : ComponentActivity() {
             null
         }
         if (device == null) {
-            frequencyLabel.text = "CAT: nie znaleziono sparowanego urządzenia"
+            setCatStatus("CAT: nie znaleziono sparowanego urządzenia")
             return
         }
         catSession = session
         catRunning = true
-        frequencyLabel.text = "Łączenie CAT…"
+        setCatStatus("ŁĄCZENIE CAT…")
         logEvent("CAT_AUTO_START session=$session device=${device.name} address=${device.address}")
         catThread = Thread {
             while (catRunning && catSession == session && session == sessionId && running &&
@@ -1266,68 +1284,63 @@ class MainActivity : ComponentActivity() {
                     if (!catRunning || catSession != session || session != sessionId || !running) break
                     logEvent("CAT_CONNECTED session=$session name=${device.name} address=${device.address}")
                     runOnUiThread {
-                        if (catRunning && catSession == session) frequencyLabel.text = "OCZEKIWANIE NA CZĘSTOTLIWOŚĆ"
+                        if (catRunning && catSession == session) setCatStatus("OCZEKIWANIE NA CZĘSTOTLIWOŚĆ")
                     }
                     val catInput = socket.inputStream
                     val output = socket.outputStream
+                    // Timed blocking reads avoid relying on available(), which can remain zero
+                    // while Android is still delivering RFCOMM bytes.
+                    socket.soTimeout = 900
                     val rx = StringBuilder()
                     var queryNumber = 0L
                     var lastFrequencyHz = -1L
+                    val faPattern = Regex("FA\\s*([0-9]{9,11})", RegexOption.IGNORE_CASE)
                     while (catRunning && catSession == session && session == sessionId && running &&
                         !Thread.currentThread().isInterrupted) {
                         queryNumber++
-                        // Poll continuously; retain fragmented bytes and accept a complete FA
-                        // payload even when the bridge omits its semicolon terminator.
                         output.write("FA;".toByteArray(Charsets.US_ASCII))
                         output.flush()
-                        val deadline = android.os.SystemClock.elapsedRealtime() + 900L
+                        val raw = StringBuilder()
                         var foundHz: Long? = null
-                        while (catRunning && android.os.SystemClock.elapsedRealtime() < deadline &&
-                            !Thread.currentThread().isInterrupted) {
-                            var consumed = false
-                            while (catInput.available() > 0) {
-                                val ch = catInput.read()
-                                if (ch < 0) break
-                                consumed = true
-                                val c = ch.toChar()
-                                if (c == ';' || c == '\r' || c == '\n') {
-                                    val frame = rx.toString()
-                                    rx.setLength(0)
-                                    val match = Regex("FA\\s*([0-9]{9,11})", RegexOption.IGNORE_CASE).find(frame)
-                                    if (match != null) {
-                                        foundHz = match.groupValues[1].toLongOrNull()
-                                        if (foundHz != null) break
-                                    }
-                                } else if (c.isDigit() || c == 'F' || c == 'A' || c.isWhitespace()) {
-                                    rx.append(c)
-                                    if (rx.length > 64) rx.delete(0, rx.length - 32)
-                                    val match = Regex("FA\\s*([0-9]{9,11})", RegexOption.IGNORE_CASE).find(rx)
-                                    if (match != null) {
-                                        foundHz = match.groupValues[1].toLongOrNull()
-                                        if (foundHz != null) { rx.setLength(0); break }
-                                    }
-                                } else rx.setLength(0)
+                        try {
+                            while (catRunning && !Thread.currentThread().isInterrupted) {
+                                val value = catInput.read()
+                                if (value < 0) throw java.io.IOException("RFCOMM stream closed")
+                                val c = value.toChar()
+                                raw.append(if (c.isISOControl() && c != '\\r' && c != '\\n') '.' else c)
+                                rx.append(c)
+                                if (rx.length > 128) rx.delete(0, rx.length - 64)
+                                val match = faPattern.find(rx)
+                                if (match != null) {
+                                    foundHz = match.groupValues[1].toLongOrNull()
+                                    if (foundHz != null) break
+                                }
                             }
-                            if (foundHz != null) break
-                            if (!consumed) Thread.sleep(12)
+                        } catch (_: java.net.SocketTimeoutException) {
+                            // Normal between CAT replies; preserve partial RX for the next query.
+                        }
+                        if (raw.isNotEmpty()) {
+                            logEvent("CAT_RX session=$session query=$queryNumber bytes=${raw.length} data=${raw.toString().replace("\\r", "<CR>").replace("\\n", "<LF>").take(100)}")
+                        } else if (queryNumber == 1L || queryNumber % 10L == 0L) {
+                            logEvent("CAT_RX_TIMEOUT session=$session query=$queryNumber noBytes=true")
                         }
                         if (foundHz != null) {
                             val hz = foundHz!!
                             if (hz in 100_000L..999_999_999_999L) {
-                                val mhz = "%.5f MHz".format(Locale.US, hz / 1_000_000.0)
                                 if (hz != lastFrequencyHz || queryNumber % 20L == 0L) {
                                     logEvent("CAT_FREQUENCY session=$session query=$queryNumber hz=$hz")
                                     lastFrequencyHz = hz
                                 }
                                 runOnUiThread {
-                                    if (catRunning && catSession == session && session == sessionId) frequencyLabel.text = mhz
+                                    if (catRunning && catSession == session && session == sessionId) setCatFrequency(hz)
                                 }
+                                rx.setLength(0)
                             }
                         } else if (queryNumber == 1L || queryNumber % 10L == 0L) {
-                            logEvent("CAT_QUERY_RETRY session=$session query=$queryNumber noValidFAReply=true")
+                            logEvent("CAT_QUERY_RETRY session=$session query=$queryNumber noValidFAReply=true rxTail=${rx.toString().takeLast(48)}")
                             runOnUiThread {
                                 if (catRunning && catSession == session && session == sessionId && lastFrequencyHz < 0L) {
-                                    frequencyLabel.text = "OCZEKIWANIE NA CZĘSTOTLIWOŚĆ"
+                                    setCatStatus("OCZEKIWANIE NA CZĘSTOTLIWOŚĆ")
                                 }
                             }
                         }
@@ -1337,7 +1350,7 @@ class MainActivity : ComponentActivity() {
                     if (catRunning && catSession == session && session == sessionId && running) {
                         logEvent("CAT_ERROR session=$session ${e.javaClass.simpleName}: ${e.message}")
                         runOnUiThread {
-                            if (catRunning && catSession == session) frequencyLabel.text = "CAT: PONAWIAM POŁĄCZENIE…"
+                            if (catRunning && catSession == session) setCatStatus("PONAWIAM CAT…")
                         }
                     }
                 } finally {
@@ -1361,7 +1374,7 @@ class MainActivity : ComponentActivity() {
         val thread = catThread
         catThread = null
         thread?.interrupt()
-        if (::frequencyLabel.isInitialized) frequencyLabel.text = "— MHz"
+        if (::frequencyLabel.isInitialized) setCatStatus("OCZEKIWANIE NA CAT")
     }
 
     private fun stopCapture() {
