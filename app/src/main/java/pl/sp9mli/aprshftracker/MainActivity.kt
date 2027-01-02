@@ -853,6 +853,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (selectedIndex >= 0) inputSpinner.setSelection(selectedIndex)
+        // Persist the selected endpoint at the moment Start is pressed, even when the spinner
+        // was already on its default item and Android did not emit a selection callback.
+        prefs.edit().putString("inputName", typeName(input)).putInt("inputId", input.id).apply()
         val output:AudioDeviceInfo?=outputs.getOrNull(outputSpinner.selectedItemPosition)
         totalSamples=0L; lastReadCompletedAt=0L; readInProgressSince=0L
         lastPositiveReadAt=0L; captureStartedAt=0L
