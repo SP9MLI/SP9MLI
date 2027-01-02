@@ -1290,7 +1290,7 @@ class MainActivity : ComponentActivity() {
                                 if (ch < 0) break
                                 consumed = true
                                 val c = ch.toChar()
-                                if (c == ';' || c == '\\r' || c == '\\n') {
+                                if (c == ';' || c == '\r' || c == '\n') {
                                     val frame = rx.toString()
                                     rx.setLength(0)
                                     val match = Regex("FA\\s*([0-9]{9,11})", RegexOption.IGNORE_CASE).find(frame)
