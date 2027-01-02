@@ -533,11 +533,6 @@ class MainActivity : ComponentActivity() {
         }
         root.addView(label("CZĘSTOTLIWOŚĆ RADIA – CAT / Bluetooth SPP", 14f))
         frequencyLabel = label("Częstotliwość: brak połączenia", 20f)
-        root.addView(label("JAKOŚĆ ŁĄCZA AUDIO BLUETOOTH (ciągłość PCM)", 12f))
-        btQualityLabel = label("Bluetooth audio: oczekiwanie na strumień", 12f)
-        btQualityBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progress = 0 }
-        root.addView(btQualityBar, LinearLayout.LayoutParams(-1, dp(12)).apply { leftMargin = dp(8); rightMargin = dp(8) })
-        root.addView(btQualityLabel)
         root.addView(frequencyLabel)
         catDeviceSpinner = Spinner(this)
         root.addView(catDeviceSpinner)
