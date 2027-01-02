@@ -519,11 +519,7 @@ class MainActivity : ComponentActivity() {
             max = 40
             progress = waterfallGainDb.coerceIn(0, 40)
             minHeight = dp(18)
-            thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(accent); setSize(dp(34), dp(34)) }
-            thumbOffset = dp(17)
-            setPadding(dp(17), dp(14), dp(17), dp(14))
-            progressTintList = android.content.res.ColorStateList.valueOf(accent)
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.rgb(65,72,80))
+            styleInstrumentSlider(this)
         }
         waterfallGainSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -544,11 +540,7 @@ class MainActivity : ComponentActivity() {
             max = 90
             progress = ((waterfallSpeed - 0.1f) * 100f).roundToInt().coerceIn(0, 90)
             minHeight = dp(18)
-            thumb = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(accent); setSize(dp(34), dp(34)) }
-            thumbOffset = dp(17)
-            setPadding(dp(17), dp(14), dp(17), dp(14))
-            progressTintList = android.content.res.ColorStateList.valueOf(accent)
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.rgb(65,72,80))
+            styleInstrumentSlider(this)
         }
         speedSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -578,7 +570,7 @@ class MainActivity : ComponentActivity() {
             waterfall.invalidate()
             saveSettings()
         }
-        root.addView(bandRange, LinearLayout.LayoutParams(-1, dp(58)).apply { leftMargin = dp(8); rightMargin = dp(8) })
+        root.addView(bandRange, LinearLayout.LayoutParams(-1, dp(116)).apply { leftMargin = dp(8); rightMargin = dp(8) })
 
         status = label("Audio zatrzymane.")
         levels = label("Próbki: —  RMS: —  PEAK: —  dBFS: —", 13f)
@@ -689,6 +681,36 @@ class MainActivity : ComponentActivity() {
                 .setNeutralButton("UDOSTĘPNIJ LOG") { _, _ -> exportLog.launch("FX4CR-Bluetooth-diagnostics.txt") }
                 .show()
         }
+    }
+
+    private fun styleInstrumentSlider(slider: SeekBar) {
+        val trackHeight = dp(6)
+        val track = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = dp(3).toFloat()
+            setColor(android.graphics.Color.rgb(58, 66, 74))
+        }
+        val progress = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = dp(3).toFloat()
+            setColor(android.graphics.Color.rgb(0, 160, 145))
+        }
+        slider.progressDrawable = android.graphics.drawable.LayerDrawable(arrayOf(
+            track,
+            android.graphics.drawable.ClipDrawable(progress, android.view.Gravity.START, android.graphics.drawable.ClipDrawable.HORIZONTAL)
+        )).apply {
+            setId(0, android.R.id.background)
+            setId(1, android.R.id.progress)
+        }
+        slider.thumb = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = dp(4).toFloat()
+            setColor(android.graphics.Color.rgb(0, 175, 158))
+            setSize(dp(30), dp(18))
+        }
+        slider.thumbOffset = dp(15)
+        slider.setPadding(dp(15), dp(13), dp(15), dp(13))
+        slider.minimumHeight = dp(42)
     }
 
     private fun dp(v:Int) = (v * resources.displayMetrics.density).toInt()
@@ -1736,39 +1758,38 @@ class MainActivity : ComponentActivity() {
             val bandHeight=27f*density
             val usableWidth=width.toFloat()
             val span=(maxHz-minHz).coerceAtLeast(1)
-            val candidates=intArrayOf(100,200,500,1000,2000,5000)
             val textSize=10f*resources.displayMetrics.scaledDensity
             rulerText.textSize=textSize
-            val minLabelGap=max(58f*density, rulerText.measureText("00.00000")+12f*density)
-            val step=candidates.firstOrNull { usableWidth*it/span >= minLabelGap } ?: candidates.last()
+            val majorStep=1000
+            val minorStep=250
             canvas.drawRect(0f,0f,usableWidth,bandHeight,rulerBackground)
             val axisY=bandHeight-1.5f*density
             canvas.drawLine(0f,axisY,usableWidth,axisY,rulerTick)
-            val first=((minHz+step-1)/step)*step
+            val first=((minHz+minorStep-1)/minorStep)*minorStep
             var hz=first
             var previousRight=-Float.MAX_VALUE
             while(hz<=maxHz) {
                 val x=(hz-minHz).toFloat()/span*usableWidth
-                val isZero=hz==0
-                val tickPaint=if(isZero) rulerMajorTick else rulerTick
-                val tickTop=if(isZero) 5f*density else 11f*density
+                val isMajor=(hz % majorStep)==0
+                val tickPaint=if(isMajor) rulerMajorTick else rulerTick
+                val tickTop=if(isMajor) 5f*density else 14f*density
                 canvas.drawLine(x,tickTop,x,bandHeight+7f*density,tickPaint)
-                // Display the absolute RF frequency at this audio-bin position.
-                // USB adds the audio offset; LSB subtracts it. The waterfall itself
-                // is never mirrored, so the labels naturally descend to the right in LSB.
-                val rfHz=if(lsbMode) baseHz-hz.toLong() else baseHz+hz.toLong()
-                val label=if(rfHz>0L) {
-                    val units10=(rfHz+5L)/10L
-                    String.format(Locale.US,"%d.%05d",units10/100_000L,units10%100_000L)
-                } else "—"
-                val labelWidth=rulerText.measureText(label)
-                val left=(x-labelWidth/2f).coerceAtLeast(3f*density)
-                val right=(left+labelWidth).coerceAtMost(usableWidth-3f*density)
-                if(left>=previousRight+5f*density || hz==first) {
-                    canvas.drawText(label,(left+right)/2f,15f*density,rulerText)
-                    previousRight=right
+                if(isMajor) {
+                    // Absolute RF scale: USB/AM/FM/CW add audio offset; LSB subtracts it.
+                    val rfHz=if(lsbMode) baseHz-hz.toLong() else baseHz+hz.toLong()
+                    val label=if(rfHz>0L) {
+                        val units10=(rfHz+5L)/10L
+                        String.format(Locale.US,"%d.%05d",units10/100_000L,units10%100_000L)
+                    } else "—"
+                    val labelWidth=rulerText.measureText(label)
+                    val left=(x-labelWidth/2f).coerceAtLeast(3f*density)
+                    val right=(left+labelWidth).coerceAtMost(usableWidth-3f*density)
+                    if(left>=previousRight+5f*density || previousRight==-Float.MAX_VALUE) {
+                        canvas.drawText(label,(left+right)/2f,15f*density,rulerText)
+                        previousRight=right
+                    }
                 }
-                hz+=step
+                hz+=minorStep
             }
             rulerText.textAlign=android.graphics.Paint.Align.RIGHT
             rulerText.textSize=8f*resources.displayMetrics.scaledDensity
@@ -1807,12 +1828,45 @@ class MainActivity : ComponentActivity() {
         init { setPadding((17f * density).toInt(), 0, (17f * density).toInt(), 0) }
         private fun xFor(value: Int): Float = paddingLeft + (width - paddingLeft - paddingRight).toFloat() * value / 5000f
         private fun valueFor(x: Float): Int = (((x - paddingLeft) / (width - paddingLeft - paddingRight).toFloat().coerceAtLeast(1f)) * 5000f).toInt().coerceIn(0, 5000)
+        private val fillPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(28, 0, 190, 170) }
+        private val curvePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(0, 160, 145); strokeWidth = 2f * density; style = android.graphics.Paint.Style.STROKE; strokeJoin = android.graphics.Paint.Join.ROUND }
+        private val axisPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(115, 125, 135); strokeWidth = 1f * density }
+        private val tickText = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(170, 180, 190); textSize = 9f * resources.displayMetrics.scaledDensity; textAlign = android.graphics.Paint.Align.CENTER }
+        private val handleEdge = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.rgb(225, 235, 238); style = android.graphics.Paint.Style.STROKE; strokeWidth = 1.5f * density }
         override fun onDraw(canvas: android.graphics.Canvas) {
-            super.onDraw(canvas); val y = height / 2f
-            canvas.drawLine(xFor(0), y, xFor(5000), y, trackPaint)
-            canvas.drawLine(xFor(low), y, xFor(high), y, activePaint)
-            canvas.drawCircle(xFor(low), y, radius, handlePaint)
-            canvas.drawCircle(xFor(high), y, radius, handlePaint)
+            super.onDraw(canvas)
+            val left=xFor(0); val right=xFor(5000)
+            val graphTop=8f*density; val graphBottom=61f*density
+            val lowX=xFor(low); val highX=xFor(high)
+            // Trapezoidal filter response is a dedicated view above the frequency scale.
+            val path=android.graphics.Path().apply {
+                moveTo(left,graphBottom); lineTo(lowX,graphBottom); lineTo(lowX,graphTop+8f*density)
+                lineTo(highX,graphTop+8f*density); lineTo(highX,graphBottom); close()
+            }
+            canvas.drawPath(path,fillPaint)
+            val response=android.graphics.Path().apply {
+                moveTo(left,graphBottom); lineTo(lowX,graphTop+8f*density)
+                lineTo(highX,graphTop+8f*density); lineTo(right,graphBottom)
+            }
+            canvas.drawPath(response,curvePaint)
+            canvas.drawLine(left,graphBottom,right,graphBottom,axisPaint)
+            canvas.drawCircle(lowX,graphTop+8f*density,radius,handlePaint)
+            canvas.drawCircle(highX,graphTop+8f*density,radius,handlePaint)
+            canvas.drawCircle(lowX,graphTop+8f*density,radius,handleEdge)
+            canvas.drawCircle(highX,graphTop+8f*density,radius,handleEdge)
+            tickText.textAlign=android.graphics.Paint.Align.CENTER
+            for (hz in 0..5000 step 250) {
+                val x=xFor(hz); val major=hz%1000==0 || hz==5000
+                canvas.drawLine(x,graphBottom,x,graphBottom+(if(major) 7f else 4f)*density,axisPaint)
+                if(major) canvas.drawText(if(hz==0) "0" else "${hz/1000}k",x,graphBottom+21f*density,tickText)
+            }
+            tickText.textAlign=android.graphics.Paint.Align.LEFT
+            tickText.typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.BOLD)
+            canvas.drawText("LOW  ${low} Hz",left,graphTop+2f*density,tickText)
+            tickText.textAlign=android.graphics.Paint.Align.RIGHT
+            canvas.drawText("HIGH  ${high} Hz",right,graphTop+2f*density,tickText)
+            tickText.textAlign=android.graphics.Paint.Align.CENTER
+            tickText.typeface=android.graphics.Typeface.DEFAULT
         }
         override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
             when (event.actionMasked) {
